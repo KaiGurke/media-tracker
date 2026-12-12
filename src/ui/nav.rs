@@ -12,12 +12,12 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View) {
         .show(ui, |ui| {
             ui.add_space(8.0);
 
-            // Explore
+            // Browse
             if ui
-                .selectable_label(*current_view == View::Explore, "Explore")
+                .selectable_label(*current_view == View::Browse, "Browse")
                 .clicked()
             {
-                *current_view = View::Explore;
+                *current_view = View::Browse;
             }
 
             ui.add_space(16.0);

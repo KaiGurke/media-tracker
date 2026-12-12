@@ -23,7 +23,7 @@ pub struct MediaTrackerApp {
 impl Default for MediaTrackerApp {
     fn default() -> Self {
         Self {
-            current_view: View::Explore,
+            current_view: View::Browse,
             entries: Vec::new(),
             search_query: String::new(),
             dialog_open: false,
@@ -44,7 +44,7 @@ impl eframe::App for MediaTrackerApp {
 
         // Main content
         egui::CentralPanel::default().show(ui, |ui| {
-            // Search bar + Add button (Explore + category pages only)
+            // Search bar + Add button (Browse + category pages only)
             if self.current_view.shows_search() {
                 ui.horizontal(|ui| {
                     ui.label("🔍");
@@ -68,8 +68,8 @@ impl eframe::App for MediaTrackerApp {
             }
 
             match self.current_view {
-                View::Explore => {
-                    ui.heading("Explore");
+                View::Browse => {
+                    ui.heading("Browse");
                     ui.add_space(8.0);
                     self.show_entry_list(ui, None);
                 }

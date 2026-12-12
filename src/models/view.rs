@@ -2,7 +2,7 @@
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
-    Explore,
+    Browse,
     Movies,
     Tv,
     Anime,
@@ -14,7 +14,7 @@ pub enum View {
 impl View {
     pub fn label(&self) -> &'static str {
         match self {
-            View::Explore => "Explore",
+            View::Browse => "Browse",
             View::Movies => "Movies",
             View::Tv => "TV",
             View::Anime => "Anime",
@@ -28,7 +28,7 @@ impl View {
     pub fn shows_search(&self) -> bool {
         matches!(
             self,
-            View::Explore | View::Movies | View::Tv | View::Anime | View::Manga | View::VideoGames
+            View::Browse | View::Movies | View::Tv | View::Anime | View::Manga | View::VideoGames
         )
     }
 }

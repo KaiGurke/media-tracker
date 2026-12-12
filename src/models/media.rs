@@ -39,7 +39,7 @@ impl MediaType {
             View::Anime => Some(MediaType::Anime),
             View::Manga => Some(MediaType::Manga),
             View::VideoGames => Some(MediaType::VideoGame),
-            View::Explore | View::Settings => None,
+            View::Browse | View::Settings => None,
         }
     }
 }
