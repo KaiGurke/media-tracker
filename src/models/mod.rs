@@ -3,5 +3,5 @@
 pub mod media;
 pub mod view;
 
-pub use media::{MediaEntry, MediaType};
+pub use media::{MediaEntry, MediaType, Status};
 pub use view::View;

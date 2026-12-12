@@ -2,7 +2,7 @@
 
 use super::view::View;
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MediaType {
     Movie,
     Tv,
@@ -22,6 +22,16 @@ impl MediaType {
         }
     }
 
+    pub fn all() -> [MediaType; 5] {
+        [
+            MediaType::Movie,
+            MediaType::Tv,
+            MediaType::Anime,
+            MediaType::Manga,
+            MediaType::VideoGame,
+        ]
+    }
+
     pub fn from_view(view: View) -> Option<Self> {
         match view {
             View::Movies => Some(MediaType::Movie),
@@ -34,11 +44,42 @@ impl MediaType {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Watching,
+    Completed,
+    Planned,
+    OnHold,
+    Dropped,
+}
+
+impl Status {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Status::Watching => "Watching",
+            Status::Completed => "Completed",
+            Status::Planned => "Planned",
+            Status::OnHold => "On Hold",
+            Status::Dropped => "Dropped",
+        }
+    }
+
+    pub fn all() -> [Status; 5] {
+        [
+            Status::Watching,
+            Status::Completed,
+            Status::Planned,
+            Status::OnHold,
+            Status::Dropped,
+        ]
+    }
+}
+
 #[derive(Clone)]
 pub struct MediaEntry {
     pub title: String,
     pub media_type: MediaType,
-    pub status: String,
+    pub status: Status,
     pub rating: u8,
     pub notes: String,
 }
