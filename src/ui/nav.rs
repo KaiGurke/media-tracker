@@ -2,7 +2,8 @@
 
 use eframe::egui;
 
-use crate::models::{MediaEntry, MediaType, View};
+use crate::i18n::{self, Text, t};
+use crate::models::{Language, MediaEntry, MediaType, View};
 
 /// Font size of the navigation buttons.
 const BUTTON_SIZE: f32 = 17.0;
@@ -18,7 +19,12 @@ fn count_for(view: View, entries: &[MediaEntry]) -> usize {
         View::Browse => entries.len(),
         View::Settings => 0,
         _ => MediaType::from_view(view)
-            .map(|media_type| entries.iter().filter(|e| e.media_type == media_type).count())
+            .map(|media_type| {
+                entries
+                    .iter()
+                    .filter(|e| e.media_type == media_type)
+                    .count()
+            })
             .unwrap_or(0),
     }
 }
@@ -56,7 +62,12 @@ fn section_title(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Draws the left navigation bar and updates `current_view` when the user clicks.
-pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View, entries: &[MediaEntry]) {
+pub fn show_nav(
+    ui: &mut egui::Ui,
+    current_view: &mut View,
+    entries: &[MediaEntry],
+    lang: Language,
+) {
     egui::Panel::left("nav_panel")
         .exact_size(200.0)
         .resizable(false)
@@ -65,14 +76,19 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View, entries: &[MediaEntr
 
             // Browse
             let count = count_for(View::Browse, entries);
-            if nav_button(ui, *current_view == View::Browse, "Browse", count) {
+            if nav_button(
+                ui,
+                *current_view == View::Browse,
+                t(lang, Text::Browse),
+                count,
+            ) {
                 *current_view = View::Browse;
             }
 
             ui.add_space(16.0);
 
             // Categories
-            section_title(ui, "Categories");
+            section_title(ui, t(lang, Text::Categories));
             ui.add_space(4.0);
 
             for view in [
@@ -85,7 +101,12 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View, entries: &[MediaEntr
                 View::Comics,
             ] {
                 let count = count_for(view, entries);
-                if nav_button(ui, *current_view == view, view.label(), count) {
+                if nav_button(
+                    ui,
+                    *current_view == view,
+                    i18n::view_label(lang, view),
+                    count,
+                ) {
                     *current_view = view;
                 }
             }
@@ -93,21 +114,22 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View, entries: &[MediaEntr
             ui.add_space(16.0);
 
             // Preferences
-            section_title(ui, "Preferences");
+            section_title(ui, t(lang, Text::Preferences));
             ui.add_space(4.0);
 
-            if nav_button(ui, *current_view == View::Settings, "Settings", 0) {
+            if nav_button(
+                ui,
+                *current_view == View::Settings,
+                t(lang, Text::Settings),
+                0,
+            ) {
                 *current_view = View::Settings;
             }
 
             // Footer
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("by KaiGurke using AI")
-                        .small()
-                        .weak(),
-                );
+                ui.label(egui::RichText::new("by KaiGurke using AI").small().weak());
                 ui.label(
                     egui::RichText::new(format!("Build v{}", env!("CARGO_PKG_VERSION")))
                         .small()
@@ -121,20 +143,10 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View, entries: &[MediaEntr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{EpisodeProgress, Status};
+    use crate::models::Status;
 
     fn entry(media_type: MediaType) -> MediaEntry {
-        MediaEntry {
-            title: "x".into(),
-            media_type,
-            status: Status::Planned,
-            rating: 0,
-            notes: String::new(),
-            tags: Vec::new(),
-            nsfw: false,
-            season_episodes: Vec::new(),
-            progress: EpisodeProgress::default(),
-        }
+        MediaEntry::new("x", media_type, Status::Planned)
     }
 
     #[test]

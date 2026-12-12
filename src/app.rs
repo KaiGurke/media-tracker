@@ -4,14 +4,19 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, Color32, Order, Sense};
 
-use crate::models::{EpisodeProgress, MediaEntry, MediaType, Status, View};
+use crate::i18n::{self, ProgressKind, Text, t};
+use crate::models::{
+    ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, View,
+};
+use crate::ui::theme;
 use crate::{storage, ui};
 
-/// Upper limits for the season/episode inputs in the dialog.
-const MAX_SEASONS: u32 = 99;
-const MAX_EPISODES: u32 = 9999;
-/// Episode count given to a newly added season when there is nothing to copy.
-const DEFAULT_EPISODES: u32 = 12;
+/// Upper limits for the season/episode (volume/chapter) inputs in the dialog.
+const MAX_UNITS: u32 = 99;
+const MAX_ITEMS: u32 = 9999;
+/// Episode/chapter count given to a newly added season/volume when there is
+/// nothing to copy.
+const DEFAULT_ITEMS: u32 = 12;
 
 /// Page background: a bit darker than the navigation panel, which keeps the
 /// theme's regular `panel_fill`. Works for both dark and light themes.
@@ -50,6 +55,19 @@ pub struct MediaTrackerApp {
     /// Most recent failed save; cleared by the next successful save.
     save_error: Option<String>,
 
+    // Settings
+    settings: Settings,
+    settings_path: PathBuf,
+    settings_saving_enabled: bool,
+    /// Settings changed and still have to be written to disk.
+    settings_dirty: bool,
+    /// The theme has to be (re-)applied to egui.
+    theme_dirty: bool,
+    /// The user is typing in a settings text box.
+    settings_text_focus: bool,
+    /// Last failure to open an entry's file (dismissable).
+    open_error: Option<String>,
+
     // Add / Edit dialog
     dialog_open: bool,
     editing_index: Option<usize>,
@@ -66,6 +84,12 @@ pub struct MediaTrackerApp {
     /// Progress of the entry being edited. It is changed from the list, not
     /// the dialog, and only carried along so editing doesn't reset it.
     form_progress: EpisodeProgress,
+    /// Chapters in each volume, one item per volume (Manga / Book / Comic only).
+    form_volumes: Vec<u32>,
+    /// Like `form_progress`, for chapters.
+    form_chapter_progress: ChapterProgress,
+    /// Linked file as stored in the entry; empty means none.
+    form_file: String,
 
     /// Progress was changed in the list and still has to be written to disk.
     progress_dirty: bool,
@@ -76,71 +100,118 @@ fn backdrop_id() -> egui::Id {
     egui::Id::unique("dialog_dim")
 }
 
-/// Season picker, episode picker and progress bar for one entry in the list.
-/// Returns the new progress if the user changed it this frame.
+/// Unit picker (season / volume), item picker (episode / chapter) and progress
+/// bar for one entry in the list. `layout` holds the number of items in each
+/// unit and `done_at` counts the finished items for a position. Returns the new
+/// `(unit, item)` position if the user changed it this frame.
 fn show_progress(
     ui: &mut egui::Ui,
-    index: usize,
-    entry: &MediaEntry,
-) -> Option<EpisodeProgress> {
-    let seasons = entry.season_episodes.len() as u32;
-    let mut progress = entry.progress;
+    id: (&'static str, usize),
+    lang: Language,
+    kind: ProgressKind,
+    layout: &[u32],
+    position: (u32, u32),
+    done_at: impl Fn(u32, u32) -> u32,
+) -> Option<(u32, u32)> {
+    let units = layout.len() as u32;
+    let mut current = position;
 
     ui.horizontal(|ui| {
-        ui.label("Watched up to:");
+        ui.label(i18n::progress_heading(lang, kind));
 
-        if seasons > 1 {
-            let shown = progress.season.clamp(1, seasons);
-            egui::ComboBox::from_id_salt(("progress_season", index))
-                .selected_text(format!("Season {shown}"))
+        if units > 1 {
+            let shown = current.0.clamp(1, units);
+            egui::ComboBox::from_id_salt(id)
+                .selected_text(format!("{} {shown}", i18n::unit_name(lang, kind)))
                 .show_ui(ui, |ui| {
-                    for season in 1..=seasons {
+                    for unit in 1..=units {
                         let clicked = ui
-                            .selectable_label(season == shown, format!("Season {season}"))
+                            .selectable_label(
+                                unit == shown,
+                                format!("{} {unit}", i18n::unit_name(lang, kind)),
+                            )
                             .clicked();
-                        if clicked && season != shown {
-                            // Moving to another season starts it from scratch.
-                            progress = EpisodeProgress { season, episode: 0 };
+                        if clicked && unit != shown {
+                            // Moving to another unit starts it from scratch.
+                            current = (unit, 0);
                         }
                     }
                 });
         }
 
-        let season = progress.season.clamp(1, seasons);
-        let in_season = entry.season_episodes[season as usize - 1];
-        let mut episode = progress.episode.min(in_season);
+        let unit = current.0.clamp(1, units);
+        let in_unit = layout[unit as usize - 1];
+        let mut item = current.1.min(in_unit);
         let changed = ui
             .add(
-                egui::DragValue::new(&mut episode)
-                    .range(0..=in_season)
-                    .prefix("Episode ")
-                    .suffix(format!(" / {in_season}")),
+                egui::DragValue::new(&mut item)
+                    .range(0..=in_unit)
+                    .prefix(format!("{} ", i18n::item_name(lang, kind)))
+                    .suffix(format!(" / {in_unit}")),
             )
             .changed();
         if changed {
-            progress = EpisodeProgress { season, episode };
+            current = (unit, item);
         }
 
-        let total = entry.total_episodes();
-        let watched = entry.episodes_watched_at(progress);
+        let total: u32 = layout.iter().sum();
+        let done = done_at(current.0, current.1);
         ui.add(
-            egui::ProgressBar::new(watched as f32 / total as f32)
+            egui::ProgressBar::new(done as f32 / total as f32)
                 .desired_width(150.0)
-                .text(format!("{watched} / {total} episodes")),
+                .text(i18n::progress_total(lang, kind, done, total)),
         );
     });
 
-    (progress != entry.progress).then_some(progress)
+    (current != position).then_some(current)
+}
+
+/// Number of seasons / volumes plus the episode / chapter count of each one.
+fn show_layout_editor(
+    ui: &mut egui::Ui,
+    lang: Language,
+    kind: ProgressKind,
+    layout: &mut Vec<u32>,
+) {
+    ui.label(i18n::layout_heading(lang, kind));
+    let mut units = layout.len() as u32;
+    if ui
+        .add(egui::DragValue::new(&mut units).range(0..=MAX_UNITS))
+        .changed()
+    {
+        // New units start with the same length as the last one.
+        let fill = layout.last().copied().unwrap_or(DEFAULT_ITEMS);
+        layout.resize(units as usize, fill);
+    }
+
+    if !layout.is_empty() {
+        ui.add_space(4.0);
+        ui.label(i18n::layout_items_heading(lang, kind));
+        ui.horizontal_wrapped(|ui| {
+            for (index, items) in layout.iter_mut().enumerate() {
+                ui.label(i18n::unit_short(lang, kind, index + 1));
+                ui.add(egui::DragValue::new(items).range(1..=MAX_ITEMS));
+                ui.add_space(6.0);
+            }
+        });
+    }
 }
 
 impl MediaTrackerApp {
-    /// Creates the app, loading any previously saved entries from disk.
+    /// Creates the app, loading any previously saved entries and settings.
     pub fn new() -> Self {
         Self::with_data_path(storage::default_path())
     }
 
     fn with_data_path(data_path: PathBuf) -> Self {
         let loaded = storage::load(&data_path);
+        let settings_path = storage::settings_path_for(&data_path);
+        let loaded_settings = storage::load_settings(&settings_path);
+
+        let load_warning = match (loaded.warning, loaded_settings.warning) {
+            (Some(entries), Some(settings)) => Some(format!("{entries} {settings}")),
+            (entries, settings) => entries.or(settings),
+        };
 
         Self {
             current_view: View::Browse,
@@ -148,8 +219,15 @@ impl MediaTrackerApp {
             search_query: String::new(),
             data_path,
             saving_enabled: loaded.saving_enabled,
-            load_warning: loaded.warning,
+            load_warning,
             save_error: None,
+            settings: loaded_settings.settings,
+            settings_path,
+            settings_saving_enabled: loaded_settings.saving_enabled,
+            settings_dirty: false,
+            theme_dirty: true,
+            settings_text_focus: false,
+            open_error: None,
             dialog_open: false,
             editing_index: None,
             form_title: String::new(),
@@ -162,6 +240,9 @@ impl MediaTrackerApp {
             form_nsfw: false,
             form_seasons: Vec::new(),
             form_progress: EpisodeProgress::default(),
+            form_volumes: Vec::new(),
+            form_chapter_progress: ChapterProgress::default(),
+            form_file: String::new(),
             progress_dirty: false,
         }
     }
@@ -169,89 +250,56 @@ impl MediaTrackerApp {
 
 impl eframe::App for MediaTrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.theme_dirty {
+            self.theme_dirty = false;
+            theme::apply(ui.ctx(), self.settings.active_theme());
+        }
+        let lang = self.settings.language;
+
         // Left navigation
-        ui::show_nav(ui, &mut self.current_view, &self.entries);
+        ui::show_nav(ui, &mut self.current_view, &self.entries, lang);
 
         // Main content
-        let page_frame =
-            egui::Frame::central_panel(ui.style()).fill(page_background(ui.visuals()));
-        egui::CentralPanel::default().frame(page_frame).show(ui, |ui| {
-            self.show_notices(ui);
+        let background = match self.settings.active_theme() {
+            Some(theme) => Color32::from_rgb(theme.page[0], theme.page[1], theme.page[2]),
+            None => page_background(ui.visuals()),
+        };
+        let page_frame = egui::Frame::central_panel(ui.style()).fill(background);
+        egui::CentralPanel::default()
+            .frame(page_frame)
+            .show(ui, |ui| {
+                self.show_notices(ui);
 
-            // Search bar + Add button (Browse + category pages only)
-            if self.current_view.shows_search() {
-                ui.horizontal(|ui| {
-                    ui.label("🔍");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("Search media...")
-                            .desired_width(ui.available_width() - 40.0),
-                    );
+                // Search bar + Add button (Browse + category pages only)
+                if self.current_view.shows_search() {
+                    ui.horizontal(|ui| {
+                        ui.label("🔍");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.search_query)
+                                .hint_text(t(lang, Text::SearchHint))
+                                .desired_width(ui.available_width() - 40.0),
+                        );
 
-                    if ui
-                        .add_sized([28.0, 24.0], egui::Button::new("+"))
-                        .on_hover_text("Add new media")
-                        .clicked()
-                    {
-                        self.open_add_dialog();
-                    }
-                });
+                        if ui
+                            .add_sized([28.0, 24.0], egui::Button::new("+"))
+                            .on_hover_text(t(lang, Text::AddTooltip))
+                            .clicked()
+                        {
+                            self.open_add_dialog();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                }
+
+                ui.heading(i18n::view_label(lang, self.current_view));
                 ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
-            }
-
-            match self.current_view {
-                View::Browse => {
-                    ui.heading("Browse");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, None);
+                match self.current_view {
+                    View::Settings => self.show_settings_page(ui),
+                    view => self.show_entry_list(ui, MediaType::from_view(view)),
                 }
-                View::Movies => {
-                    ui.heading("Movies");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::Movie));
-                }
-                View::Tv => {
-                    ui.heading("TV");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::Tv));
-                }
-                View::Anime => {
-                    ui.heading("Anime");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::Anime));
-                }
-                View::Manga => {
-                    ui.heading("Manga");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::Manga));
-                }
-                View::VideoGames => {
-                    ui.heading("Video Games");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::VideoGame));
-                }
-                View::Books => {
-                    ui.heading("Books");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::Book));
-                }
-                View::Comics => {
-                    ui.heading("Comics");
-                    ui.add_space(8.0);
-                    self.show_entry_list(ui, Some(MediaType::Comic));
-                }
-                View::Settings => {
-                    ui.heading("Settings");
-                    ui.add_space(8.0);
-                    ui.label("Your entries are saved automatically to:");
-                    ui.monospace(self.data_path.display().to_string());
-                    ui.add_space(8.0);
-                    ui.weak("More settings will go here later.");
-                }
-            }
-        });
+            });
 
         // Modal dialog (drawn on top)
         if self.dialog_open {
@@ -263,6 +311,20 @@ impl eframe::App for MediaTrackerApp {
         if self.progress_dirty && !ui.input(|i| i.pointer.any_down()) {
             self.progress_dirty = false;
             self.save();
+        }
+
+        // Same for settings; also wait while a text box is being typed in.
+        if self.settings_dirty && !self.settings_text_focus && !ui.input(|i| i.pointer.any_down()) {
+            self.settings_dirty = false;
+            self.save_settings();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        // Don't lose a setting that was still being typed.
+        if self.settings_dirty {
+            self.settings_dirty = false;
+            self.save_settings();
         }
     }
 }
@@ -284,15 +346,54 @@ impl MediaTrackerApp {
         }
     }
 
-    /// Banner for load problems and failed saves.
+    /// Writes the settings to disk.
+    fn save_settings(&mut self) {
+        if !self.settings_saving_enabled {
+            return;
+        }
+        match storage::save_settings(&self.settings_path, &self.settings) {
+            Ok(()) => self.save_error = None,
+            Err(e) => {
+                self.save_error = Some(format!(
+                    "Could not save settings to {}: {e}",
+                    self.settings_path.display()
+                ));
+            }
+        }
+    }
+
+    fn show_settings_page(&mut self, ui: &mut egui::Ui) {
+        let outcome =
+            ui::show_settings(ui, &mut self.settings, &self.data_path, &self.settings_path);
+        self.settings_text_focus = outcome.editing_text;
+        if outcome.changed {
+            self.settings_dirty = true;
+        }
+        if outcome.theme_changed {
+            self.theme_dirty = true;
+        }
+    }
+
+    /// Banner for load problems, failed saves and files that won't open.
     fn show_notices(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.language;
         let mut dismiss_warning = false;
+        let mut dismiss_open_error = false;
 
         if let Some(warning) = &self.load_warning {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(Color32::YELLOW, format!("⚠ {warning}"));
-                if ui.small_button("Dismiss").clicked() {
+                if ui.small_button(t(lang, Text::Dismiss)).clicked() {
                     dismiss_warning = true;
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(error) = &self.open_error {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(Color32::LIGHT_RED, format!("⚠ {error}"));
+                if ui.small_button(t(lang, Text::Dismiss)).clicked() {
+                    dismiss_open_error = true;
                 }
             });
             ui.add_space(6.0);
@@ -305,14 +406,50 @@ impl MediaTrackerApp {
         if dismiss_warning {
             self.load_warning = None;
         }
+        if dismiss_open_error {
+            self.open_error = None;
+        }
+    }
+
+    /// Opens the file linked to an entry with the system's default app.
+    fn open_entry_file(&mut self, index: usize) {
+        let lang = self.settings.language;
+        let Some(stored) = self
+            .entries
+            .get(index)
+            .and_then(|entry| entry.file.as_deref())
+        else {
+            return;
+        };
+        let path = self.settings.resolve_file(stored);
+        let shown = path.display().to_string();
+
+        self.open_error = if !path.exists() {
+            Some(i18n::file_not_found(lang, &shown))
+        } else {
+            open::that_detached(&path)
+                .err()
+                .map(|e| i18n::could_not_open(lang, &shown, &e.to_string()))
+        };
+    }
+
+    /// Lets the user pick a file, starting in the media folder from the
+    /// settings. Returns it in the form stored in an entry.
+    fn choose_file(&self) -> Option<String> {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = self.settings.media_dir_path().filter(|dir| dir.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog
+            .pick_file()
+            .map(|picked| self.settings.stored_file(&picked))
     }
 
     fn open_add_dialog(&mut self) {
         self.editing_index = None;
         self.form_title.clear();
         self.form_status = Status::Watching;
-        self.form_category =
-            MediaType::from_view(self.current_view).unwrap_or(MediaType::Anime);
+        self.form_category = MediaType::from_view(self.current_view).unwrap_or(MediaType::Anime);
         self.form_rating = 0;
         self.form_notes.clear();
         self.form_tags.clear();
@@ -320,6 +457,9 @@ impl MediaTrackerApp {
         self.form_nsfw = false;
         self.form_seasons.clear();
         self.form_progress = EpisodeProgress::default();
+        self.form_volumes.clear();
+        self.form_chapter_progress = ChapterProgress::default();
+        self.form_file.clear();
         self.dialog_open = true;
     }
 
@@ -336,6 +476,9 @@ impl MediaTrackerApp {
             self.form_nsfw = entry.nsfw;
             self.form_seasons = entry.season_episodes.clone();
             self.form_progress = entry.progress;
+            self.form_volumes = entry.volume_chapters.clone();
+            self.form_chapter_progress = entry.chapter_progress;
+            self.form_file = entry.file.clone().unwrap_or_default();
             self.dialog_open = true;
         }
     }
@@ -356,6 +499,8 @@ impl MediaTrackerApp {
         self.form_tag_input.clear();
 
         let has_episodes = self.form_category.has_episodes();
+        let has_chapters = self.form_category.has_chapters();
+        let file = self.form_file.trim();
         let mut entry = MediaEntry {
             title,
             media_type: self.form_category,
@@ -380,6 +525,18 @@ impl MediaTrackerApp {
             } else {
                 EpisodeProgress::default()
             },
+            // Volumes and chapters only apply to Manga, Books and Comics.
+            volume_chapters: if has_chapters {
+                self.form_volumes.clone()
+            } else {
+                Vec::new()
+            },
+            chapter_progress: if has_chapters {
+                self.form_chapter_progress
+            } else {
+                ChapterProgress::default()
+            },
+            file: (!file.is_empty()).then(|| file.to_string()),
         };
         entry.clamp_progress();
 
@@ -398,15 +555,15 @@ impl MediaTrackerApp {
     /// Tag input for the dialog: type a tag and press Enter (or type a comma)
     /// to add it; click a tag chip to remove it.
     fn show_tag_editor(&mut self, ui: &mut egui::Ui) {
-        ui.label("Tags");
+        let lang = self.settings.language;
+        ui.label(t(lang, Text::Tags));
 
         let response = ui.add(
             egui::TextEdit::singleline(&mut self.form_tag_input)
                 .desired_width(f32::INFINITY)
-                .hint_text("Type a tag and press Enter..."),
+                .hint_text(t(lang, Text::TagHint)),
         );
-        let enter_pressed =
-            response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enter_pressed = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if enter_pressed || self.form_tag_input.contains(',') {
             add_tags(&mut self.form_tags, &self.form_tag_input);
             self.form_tag_input.clear();
@@ -423,7 +580,7 @@ impl MediaTrackerApp {
                 for (index, tag) in self.form_tags.iter().enumerate() {
                     if ui
                         .small_button(format!("{tag} ×"))
-                        .on_hover_text("Remove tag")
+                        .on_hover_text(t(lang, Text::RemoveTag))
                         .clicked()
                     {
                         remove = Some(index);
@@ -436,34 +593,31 @@ impl MediaTrackerApp {
         }
     }
 
-    /// Number of seasons plus the episode count of each one, for TV and Anime.
-    fn show_season_editor(&mut self, ui: &mut egui::Ui) {
-        ui.label("Seasons");
-        let mut seasons = self.form_seasons.len() as u32;
-        if ui
-            .add(egui::DragValue::new(&mut seasons).range(0..=MAX_SEASONS))
-            .changed()
-        {
-            // New seasons start with the same length as the last one.
-            let fill = self.form_seasons.last().copied().unwrap_or(DEFAULT_EPISODES);
-            self.form_seasons.resize(seasons as usize, fill);
-        }
-
-        if !self.form_seasons.is_empty() {
-            ui.add_space(4.0);
-            ui.label("Episodes per season");
-            ui.horizontal_wrapped(|ui| {
-                for (index, episodes) in self.form_seasons.iter_mut().enumerate() {
-                    ui.label(format!("S{}", index + 1));
-                    ui.add(egui::DragValue::new(episodes).range(1..=MAX_EPISODES));
-                    ui.add_space(6.0);
-                }
-            });
-        }
+    /// The linked file: a path box, a picker that starts in the media folder
+    /// from the settings, and a button to remove the link.
+    fn show_file_editor(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.language;
+        ui.label(t(lang, Text::File));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.form_file)
+                    .desired_width(230.0)
+                    .hint_text(t(lang, Text::FileHint)),
+            );
+            if ui.button(t(lang, Text::ChooseFile)).clicked()
+                && let Some(file) = self.choose_file()
+            {
+                self.form_file = file;
+            }
+            if !self.form_file.is_empty() && ui.button(t(lang, Text::ClearFile)).clicked() {
+                self.form_file.clear();
+            }
+        });
     }
 
     fn show_dialog(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let lang = self.settings.language;
 
         // Dimmed background overlay. It must sit in a lower layer than the
         // dialog window: egui raises whatever area is clicked to the top of its
@@ -484,9 +638,9 @@ impl MediaTrackerApp {
 
         let is_edit = self.editing_index.is_some();
         let title = if is_edit {
-            "Edit media"
+            t(lang, Text::EditMedia)
         } else {
-            "Add new media"
+            t(lang, Text::AddMedia)
         };
 
         egui::Window::new(title)
@@ -495,45 +649,45 @@ impl MediaTrackerApp {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .order(Order::Foreground)
             .show(&ctx, |ui| {
-                ui.set_min_width(360.0);
+                ui.set_min_width(400.0);
                 ui.add_space(4.0);
 
                 // Title
-                ui.label("Title");
+                ui.label(t(lang, Text::Title));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.form_title)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Enter title..."),
+                        .hint_text(t(lang, Text::TitleHint)),
                 );
                 ui.add_space(8.0);
 
                 // Status dropdown
-                ui.label("Status");
+                ui.label(t(lang, Text::Status));
                 egui::ComboBox::from_id_salt("form_status")
-                    .selected_text(self.form_status.as_str())
+                    .selected_text(i18n::status_name(lang, self.form_status))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for status in Status::all() {
                             ui.selectable_value(
                                 &mut self.form_status,
                                 status,
-                                status.as_str(),
+                                i18n::status_name(lang, status),
                             );
                         }
                     });
                 ui.add_space(8.0);
 
                 // Category dropdown
-                ui.label("Category");
+                ui.label(t(lang, Text::Category));
                 egui::ComboBox::from_id_salt("form_category")
-                    .selected_text(self.form_category.as_str())
+                    .selected_text(i18n::media_type_name(lang, self.form_category))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for media_type in MediaType::all() {
                             ui.selectable_value(
                                 &mut self.form_category,
                                 media_type,
-                                media_type.as_str(),
+                                i18n::media_type_name(lang, media_type),
                             );
                         }
                     });
@@ -541,13 +695,19 @@ impl MediaTrackerApp {
 
                 // Seasons and episodes (TV and Anime only)
                 if self.form_category.has_episodes() {
-                    self.show_season_editor(ui);
+                    show_layout_editor(ui, lang, ProgressKind::Episodes, &mut self.form_seasons);
+                    ui.add_space(8.0);
+                }
+
+                // Volumes and chapters (Manga, Books and Comics only)
+                if self.form_category.has_chapters() {
+                    show_layout_editor(ui, lang, ProgressKind::Chapters, &mut self.form_volumes);
                     ui.add_space(8.0);
                 }
 
                 // Rating (only once the entry is completed)
                 if self.form_status == Status::Completed {
-                    ui.label("Rating (0–10)");
+                    ui.label(t(lang, Text::Rating));
                     ui.add(egui::Slider::new(&mut self.form_rating, 0..=10));
                     ui.add_space(8.0);
                 }
@@ -557,28 +717,36 @@ impl MediaTrackerApp {
                 ui.add_space(8.0);
 
                 // NSFW
-                ui.toggle_value(&mut self.form_nsfw, "NSFW")
-                    .on_hover_text("Mark this entry as NSFW");
+                ui.toggle_value(&mut self.form_nsfw, t(lang, Text::Nsfw))
+                    .on_hover_text(t(lang, Text::NsfwTooltip));
+                ui.add_space(8.0);
+
+                // Linked file
+                self.show_file_editor(ui);
                 ui.add_space(8.0);
 
                 // Notes
-                ui.label("Notes");
+                ui.label(t(lang, Text::Notes));
                 ui.add(
                     egui::TextEdit::multiline(&mut self.form_notes)
                         .desired_width(f32::INFINITY)
                         .desired_rows(3)
-                        .hint_text("Optional notes..."),
+                        .hint_text(t(lang, Text::NotesHint)),
                 );
                 ui.add_space(16.0);
 
                 // Buttons centered at bottom
                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.horizontal(|ui| {
-                        let add_label = if is_edit { "Save" } else { "Add" };
+                        let add_label = if is_edit {
+                            t(lang, Text::Save)
+                        } else {
+                            t(lang, Text::Add)
+                        };
                         if ui.button(add_label).clicked() {
                             self.submit_dialog();
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(t(lang, Text::Cancel)).clicked() {
                             self.close_dialog();
                         }
                     });
@@ -589,6 +757,7 @@ impl MediaTrackerApp {
 
     /// Show entries, optionally filtered by category. Applies search query.
     fn show_entry_list(&mut self, ui: &mut egui::Ui, filter_type: Option<MediaType>) {
+        let lang = self.settings.language;
         let query = self.search_query.to_lowercase();
 
         // Collect matching indices so we can edit/delete safely
@@ -603,21 +772,26 @@ impl MediaTrackerApp {
                     || e.notes.to_lowercase().contains(&query)
                     || e.tags.iter().any(|t| t.to_lowercase().contains(&query))
                     || e.status.as_str().to_lowercase().contains(&query)
+                    || i18n::status_name(lang, e.status)
+                        .to_lowercase()
+                        .contains(&query)
             })
             .map(|(i, _)| i)
             .collect();
 
-        ui.label(format!("{} item(s)", indices.len()));
+        ui.label(i18n::item_count(lang, indices.len()));
         ui.add_space(8.0);
 
-        // Track delete request outside the loop
+        // Track requests made in the loop and apply them afterwards
         let mut to_delete: Option<usize> = None;
         let mut to_edit: Option<usize> = None;
-        let mut progress_change: Option<(usize, EpisodeProgress)> = None;
+        let mut to_open: Option<usize> = None;
+        let mut episode_change: Option<(usize, EpisodeProgress)> = None;
+        let mut chapter_change: Option<(usize, ChapterProgress)> = None;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             if indices.is_empty() {
-                ui.weak("No media yet. Click + to add something.");
+                ui.weak(t(lang, Text::NoMedia));
                 return;
             }
 
@@ -628,10 +802,13 @@ impl MediaTrackerApp {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.strong(&entry.title);
-                                ui.label(format!("[{}]", entry.media_type.as_str()));
+                                ui.label(format!(
+                                    "[{}]",
+                                    i18n::media_type_name(lang, entry.media_type)
+                                ));
                                 if entry.nsfw {
                                     ui.label(
-                                        egui::RichText::new("NSFW")
+                                        egui::RichText::new(t(lang, Text::Nsfw))
                                             .small()
                                             .strong()
                                             .color(Color32::LIGHT_RED),
@@ -639,15 +816,46 @@ impl MediaTrackerApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label(entry.status.as_str());
+                                ui.label(i18n::status_name(lang, entry.status));
                                 if entry.status == Status::Completed && entry.rating > 0 {
                                     ui.label(format!("· ★ {}", entry.rating));
                                 }
                             });
-                            if entry.has_episode_tracking() {
-                                if let Some(progress) = show_progress(ui, index, entry) {
-                                    progress_change = Some((index, progress));
-                                }
+                            if entry.has_episode_tracking()
+                                && let Some((season, episode)) = show_progress(
+                                    ui,
+                                    ("progress_season", index),
+                                    lang,
+                                    ProgressKind::Episodes,
+                                    &entry.season_episodes,
+                                    (entry.progress.season, entry.progress.episode),
+                                    |season, episode| {
+                                        entry.episodes_watched_at(EpisodeProgress {
+                                            season,
+                                            episode,
+                                        })
+                                    },
+                                )
+                            {
+                                episode_change = Some((index, EpisodeProgress { season, episode }));
+                            }
+                            if entry.has_chapter_tracking()
+                                && let Some((volume, chapter)) = show_progress(
+                                    ui,
+                                    ("progress_volume", index),
+                                    lang,
+                                    ProgressKind::Chapters,
+                                    &entry.volume_chapters,
+                                    (
+                                        entry.chapter_progress.volume,
+                                        entry.chapter_progress.chapter,
+                                    ),
+                                    |volume, chapter| {
+                                        entry.chapters_read_at(ChapterProgress { volume, chapter })
+                                    },
+                                )
+                            {
+                                chapter_change = Some((index, ChapterProgress { volume, chapter }));
                             }
                             if !entry.tags.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -662,11 +870,22 @@ impl MediaTrackerApp {
                         });
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            if ui.small_button("Delete").clicked() {
+                            if ui.small_button(t(lang, Text::Delete)).clicked() {
                                 to_delete = Some(index);
                             }
-                            if ui.small_button("Edit").clicked() {
+                            if ui.small_button(t(lang, Text::Edit)).clicked() {
                                 to_edit = Some(index);
+                            }
+                            if let Some(file) = &entry.file
+                                && ui
+                                    .small_button(format!("▶ {}", t(lang, Text::Open)))
+                                    .on_hover_text(format!(
+                                        "{}\n{file}",
+                                        t(lang, Text::OpenTooltip)
+                                    ))
+                                    .clicked()
+                            {
+                                to_open = Some(index);
                             }
                         });
                     });
@@ -676,11 +895,20 @@ impl MediaTrackerApp {
         });
 
         // Apply before deleting, so the index still points at the right entry.
-        if let Some((index, progress)) = progress_change
+        if let Some((index, progress)) = episode_change
             && let Some(entry) = self.entries.get_mut(index)
         {
             entry.progress = progress;
             self.progress_dirty = true;
+        }
+        if let Some((index, progress)) = chapter_change
+            && let Some(entry) = self.entries.get_mut(index)
+        {
+            entry.chapter_progress = progress;
+            self.progress_dirty = true;
+        }
+        if let Some(index) = to_open {
+            self.open_entry_file(index);
         }
         if let Some(index) = to_delete {
             self.entries.remove(index);
@@ -717,13 +945,17 @@ mod tests {
         assert!(tags.is_empty());
     }
 
-    /// An app that never touches the user's real save file.
+    /// An app that never touches the user's real save files.
     fn test_app(name: &str) -> MediaTrackerApp {
         let path = std::env::temp_dir()
-            .join(format!("media-tracker-app-test-{}-{name}", std::process::id()))
+            .join(format!(
+                "media-tracker-app-test-{}-{name}",
+                std::process::id()
+            ))
             .join("entries.json");
         let mut app = MediaTrackerApp::with_data_path(path);
         app.saving_enabled = false;
+        app.settings_saving_enabled = false;
         app
     }
 
@@ -738,6 +970,11 @@ mod tests {
         app.form_progress = EpisodeProgress {
             season: 2,
             episode: 4,
+        };
+        app.form_volumes = vec![8, 9];
+        app.form_chapter_progress = ChapterProgress {
+            volume: 2,
+            chapter: 3,
         };
     }
 
@@ -771,6 +1008,39 @@ mod tests {
                     episode: 4
                 }
         );
+        // Episodes never leak chapters into an anime entry.
+        assert!(app.entries[1].volume_chapters.is_empty());
+    }
+
+    #[test]
+    fn volumes_and_chapters_are_only_kept_for_manga_books_and_comics() {
+        let mut app = test_app("chapters");
+        fill_form(&mut app, MediaType::Movie, Status::Watching);
+        app.submit_dialog();
+        fill_form(&mut app, MediaType::Anime, Status::Watching);
+        app.submit_dialog();
+        for category in [MediaType::Manga, MediaType::Book, MediaType::Comic] {
+            fill_form(&mut app, category, Status::Watching);
+            app.submit_dialog();
+        }
+
+        for entry in &app.entries[..2] {
+            assert!(entry.volume_chapters.is_empty());
+            assert!(entry.chapter_progress == ChapterProgress::default());
+        }
+        for entry in &app.entries[2..] {
+            assert_eq!(entry.volume_chapters, vec![8, 9]);
+            assert!(
+                entry.chapter_progress
+                    == ChapterProgress {
+                        volume: 2,
+                        chapter: 3
+                    }
+            );
+            // ...and no episodes.
+            assert!(entry.season_episodes.is_empty());
+            assert!(entry.progress == EpisodeProgress::default());
+        }
     }
 
     #[test]
@@ -801,6 +1071,129 @@ mod tests {
                     episode: 3
                 }
         );
+    }
+
+    #[test]
+    fn editing_keeps_chapter_progress_and_clamps_it_to_fewer_volumes() {
+        let mut app = test_app("edit-chapters");
+        fill_form(&mut app, MediaType::Manga, Status::Watching);
+        app.submit_dialog();
+
+        app.open_edit_dialog(0);
+        app.submit_dialog();
+        assert!(
+            app.entries[0].chapter_progress
+                == ChapterProgress {
+                    volume: 2,
+                    chapter: 3
+                }
+        );
+
+        // Dropping to one 2-chapter volume pulls the progress back.
+        app.open_edit_dialog(0);
+        app.form_volumes = vec![2];
+        app.submit_dialog();
+        assert!(
+            app.entries[0].chapter_progress
+                == ChapterProgress {
+                    volume: 1,
+                    chapter: 2
+                }
+        );
+    }
+
+    #[test]
+    fn switching_the_category_drops_the_other_kind_of_progress() {
+        let mut app = test_app("switch-category");
+        fill_form(&mut app, MediaType::Manga, Status::Watching);
+        app.submit_dialog();
+
+        // Turn the manga into an anime: chapters go, seasons from the form stay.
+        app.open_edit_dialog(0);
+        app.form_category = MediaType::Anime;
+        app.form_seasons = vec![12];
+        app.submit_dialog();
+
+        assert!(app.entries[0].volume_chapters.is_empty());
+        assert!(app.entries[0].chapter_progress == ChapterProgress::default());
+        assert_eq!(app.entries[0].season_episodes, vec![12]);
+    }
+
+    #[test]
+    fn linked_file_is_trimmed_and_blank_means_none() {
+        let mut app = test_app("file");
+        fill_form(&mut app, MediaType::Movie, Status::Planned);
+        app.form_file = "  Movies/akira.mkv ".into();
+        app.submit_dialog();
+        fill_form(&mut app, MediaType::Movie, Status::Planned);
+        app.form_file = "   ".into();
+        app.submit_dialog();
+
+        assert_eq!(app.entries[0].file.as_deref(), Some("Movies/akira.mkv"));
+        assert!(app.entries[1].file.is_none());
+
+        // The link comes back when the entry is edited.
+        app.open_edit_dialog(0);
+        assert_eq!(app.form_file, "Movies/akira.mkv");
+    }
+
+    #[test]
+    fn opening_a_missing_file_shows_an_error_instead_of_launching_anything() {
+        let mut app = test_app("open-missing");
+        app.settings.media_dir = Some(
+            std::env::temp_dir()
+                .join("media-tracker-no-such-folder")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        app.entries.push(MediaEntry {
+            file: Some("nope/film.mkv".into()),
+            ..MediaEntry::new("Film", MediaType::Movie, Status::Planned)
+        });
+
+        app.open_entry_file(0);
+        let error = app.open_error.clone().expect("an error should be shown");
+        assert!(error.contains("film.mkv"), "error names the file: {error}");
+
+        // Entries without a file do nothing.
+        app.open_error = None;
+        app.entries
+            .push(MediaEntry::new("Book", MediaType::Book, Status::Planned));
+        app.open_entry_file(1);
+        assert!(app.open_error.is_none());
+    }
+
+    #[test]
+    fn missing_file_error_is_in_the_chosen_language() {
+        let mut app = test_app("open-missing-lang");
+        app.settings.language = Language::German;
+        app.entries.push(MediaEntry {
+            file: Some("/no/such/film.mkv".into()),
+            ..MediaEntry::new("Film", MediaType::Movie, Status::Planned)
+        });
+
+        app.open_entry_file(0);
+        assert!(app.open_error.unwrap().starts_with("Datei nicht gefunden"));
+    }
+
+    #[test]
+    fn settings_changes_are_saved_next_to_the_entries() {
+        let path = std::env::temp_dir()
+            .join(format!(
+                "media-tracker-app-test-{}-settings",
+                std::process::id()
+            ))
+            .join("entries.json");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        let mut app = MediaTrackerApp::with_data_path(path.clone());
+        app.settings.language = Language::Dutch;
+        app.settings.media_dir = Some("/media".into());
+        app.save_settings();
+
+        let reloaded = MediaTrackerApp::with_data_path(path);
+        assert!(reloaded.settings.language == Language::Dutch);
+        assert_eq!(reloaded.settings.media_dir.as_deref(), Some("/media"));
     }
 
     #[test]
@@ -854,7 +1247,57 @@ mod tests {
             .expect("something should be under the pointer");
         assert_eq!(on_backdrop.id, backdrop_id());
 
-        assert!(app.dialog_open, "clicking the backdrop leaves the dialog open");
+        assert!(
+            app.dialog_open,
+            "clicking the backdrop leaves the dialog open"
+        );
+    }
+
+    #[test]
+    fn dialog_and_pages_render_in_every_language() {
+        // Draws the whole app (every page, dialog open for each category) in each
+        // language, to catch panics such as bad indexing in the progress widgets.
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        for lang in Language::all() {
+            let ctx = egui::Context::default();
+            let mut app = test_app(&format!("render-{}", lang.native_name()));
+            app.settings.language = lang;
+            fill_form(&mut app, MediaType::Anime, Status::Watching);
+            app.submit_dialog();
+            fill_form(&mut app, MediaType::Manga, Status::Watching);
+            app.form_file = "x.cbz".into();
+            app.submit_dialog();
+            fill_form(&mut app, MediaType::Book, Status::Completed);
+            app.submit_dialog();
+
+            let views = [
+                View::Browse,
+                View::Anime,
+                View::Manga,
+                View::Books,
+                View::Settings,
+            ];
+            for view in views {
+                app.current_view = view;
+                for dialog in [false, true] {
+                    if dialog {
+                        app.open_edit_dialog(1);
+                    } else {
+                        app.close_dialog();
+                    }
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    for _ in 0..2 {
+                        let mut output = ctx.run_ui(input.clone(), |ui| {
+                            eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest());
+                        });
+                        output.textures_delta.clear();
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -10,13 +10,16 @@ Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://gi
 - **Status per entry:** Watching, Completed, Planned, On Hold or Dropped.
 - **Ratings (0–10)** for completed entries.
 - **Season and episode tracking** for TV and Anime: define how many seasons a show has and how many episodes each season has, then update "Watched up to: Season X, Episode Y" straight from the list. A progress bar shows how many episodes you have watched in total.
+- **Volume and chapter tracking** for Manga, Books and Comics: define how many volumes there are and how many chapters each volume has, then update "Read up to: Volume X, Chapter Y" from the list, with the same total progress bar.
+- **Linked files:** attach a file (for example a video) to any entry and open it with your default app using the **Open** button. The file picker starts in the media folder you set in Settings.
+- **Three languages:** English, German (Deutsch) and Dutch (Nederlands), switchable at any time in Settings.
+- **Editable themes:** follow the system theme, pick a preset (Dark, Light, Midnight, Forest) or edit the colors yourself.
 - **Tags:** free-form tags (type a tag and press Enter or a comma). Duplicates are ignored regardless of case.
 - **NSFW flag** to mark entries.
 - **Notes** for anything else you want to remember.
 - **Search:** a search bar filters the current page by title, notes, tags and status.
 - **Automatic saving:** every change is written to disk immediately. Nothing to click, nothing to forget.
 - **Safe storage:** writes are atomic (temp file + rename), and a damaged save file is moved aside instead of being overwritten (see [Your data](#your-data)).
-- Light and dark theme follow your system.
 
 ## Using the app
 
@@ -24,13 +27,21 @@ Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://gi
 2. **Fill in the dialog:**
    - *Title*, *Status* and *Category* are the basics.
    - For **TV** and **Anime**, set the number of **Seasons** and the **Episodes per season**.
+   - For **Manga**, **Books** and **Comics**, set the number of **Volumes** and the **Chapters per volume**.
    - The **Rating** slider appears once the status is *Completed*. Ratings are dropped for any other status.
    - Add **Tags**, toggle **NSFW**, and write optional **Notes**.
-3. **Track progress:** for TV and Anime entries with seasons set up, use the *Watched up to* controls in the list. Pick a season, then drag or type the episode number. Switching to another season starts that season at episode 0.
-4. **Edit or delete:** use the **Edit** and **Delete** buttons on the right of each entry.
-5. **Find things:** type in the search bar. It searches the current page only (use **Browse** to search everything).
+   - Optionally link a **File**: click **Choose file...** (the picker opens in your media folder) or paste a path. Files inside the media folder are stored relative to it, so you can move your whole library and the links keep working.
+3. **Track progress:** for entries with seasons or volumes set up, use the *Watched up to* (TV, Anime) or *Read up to* (Manga, Books, Comics) controls in the list. Pick a season or volume, then drag or type the episode or chapter number. Switching to another season or volume starts it at 0.
+4. **Open a linked file:** click **▶ Open** on an entry to open its file with your system's default app. If the file has moved, an error banner shows the path that was tried.
+5. **Edit or delete:** use the **Edit** and **Delete** buttons on the right of each entry.
+6. **Find things:** type in the search bar. It searches the current page only (use **Browse** to search everything).
 
-The **Settings** page currently shows where your data file is stored. More settings are planned.
+### Settings
+
+- **Language:** English, Deutsch or Nederlands. Applies immediately.
+- **Theme:** *System* follows your operating system's light/dark setting. *Dark*, *Light*, *Midnight* and *Forest* are built-in presets. Under the preset list you can change the base style (dark or light) and the panel, page background, text and accent colors. As soon as you change a color the theme becomes *Custom* and your colors are remembered. Picking a built-in preset replaces the colors in the editor with that preset's colors.
+- **Media folder:** the folder where your local media files live (for example your videos). The file picker for entries starts here, and entries that link to a file inside it are stored relative to it.
+- The page also shows where your entries and settings files are stored.
 
 ## Your data
 
@@ -44,14 +55,16 @@ All entries live in a single human-readable JSON file:
 
 (The exact path is also shown on the in-app **Settings** page. If the platform data directory cannot be determined, the app falls back to `entries.json` in the current directory.)
 
-To **back up** or **move** your list, copy that file.
+Your settings (language, theme, media folder) are stored next to it in `settings.json`.
+
+To **back up** or **move** your list, copy those files.
 
 How the app protects your data:
 
 - **Atomic saves:** data is written to `entries.json.tmp` first and then renamed into place, so a crash mid-save cannot leave a half-written file.
-- **Corrupt file:** if `entries.json` cannot be parsed, it is renamed to `entries.corrupt-<unix timestamp>.json`, the app starts with an empty list and shows a dismissable warning with the backup's path.
+- **Corrupt file:** if `entries.json` cannot be parsed, it is renamed to `entries.corrupt-<unix timestamp>.json`, the app starts with an empty list and shows a dismissable warning with the backup's path. `settings.json` is handled the same way (`settings.corrupt-<timestamp>.json`, defaults are used).
 - **Unreadable or newer file:** if the file cannot be read, or was written by a newer version of the app, saving is disabled for the session so the existing data is never overwritten. A warning banner explains why.
-- **Format versioning:** the file stores a `version` field. Older files that lack newer fields (tags, NSFW, seasons, progress) still load.
+- **Format versioning:** the file stores a `version` field (currently 2). Older files that lack newer fields (tags, NSFW, seasons, progress, volumes, chapters, linked file) still load. Note that once a newer version of the app has saved the file, older builds will refuse to open it rather than lose data.
 
 Example file:
 
@@ -68,7 +81,10 @@ Example file:
       "tags": ["space", "jazz"],
       "nsfw": false,
       "season_episodes": [12, 13],
-      "progress": { "season": 2, "episode": 5 }
+      "progress": { "season": 2, "episode": 5 },
+      "volume_chapters": [],
+      "chapter_progress": { "volume": 0, "chapter": 0 },
+      "file": "Anime/Cowboy Bebop/s02e05.mkv"
     }
   ]
 }
@@ -87,6 +103,8 @@ There are no prebuilt releases yet, so you build it from source. It is a single 
 - **Git**
 - A desktop that can open a window with GPU rendering. eframe's default renderer is [wgpu](https://wgpu.rs/), which uses Vulkan, Metal or DirectX 12 depending on your OS. Most desktops already satisfy this.
 - **Linux only:** a working graphics driver (Mesa/Vulkan) and an X11 or Wayland session. On a minimal install you may also need your distribution's Vulkan and windowing runtime libraries (for example `libvulkan1`, `mesa-vulkan-drivers`, `libxkbcommon` and `libwayland-client` on Debian/Ubuntu). If the window does not open, check that `vulkaninfo` runs.
+  - The **Choose file / Choose folder** dialogs use the XDG desktop portal, so an `xdg-desktop-portal` backend for your desktop (GNOME, KDE, ...) must be running. Standard desktop installs have one.
+  - The **Open** button uses `xdg-open`, which is part of `xdg-utils`.
 
 ### Build and run
 
@@ -118,24 +136,31 @@ cargo install --path .
 
 ```
 media-tracker/
-├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs
+├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open
 └── src/
     ├── main.rs         # entry point: creates the 900x600 window and starts the app
     ├── app.rs          # MediaTrackerApp: state, pages, add/edit dialog, list rendering
-    ├── storage.rs      # JSON persistence: load, atomic save, corrupt-file handling
+    ├── i18n.rs         # all UI texts in English / German / Dutch
+    ├── storage.rs      # JSON persistence (entries + settings): load, atomic save, corrupt-file handling
     ├── models/
-    │   ├── media.rs    # MediaEntry, MediaType, Status, EpisodeProgress (+ progress logic)
+    │   ├── media.rs    # MediaEntry, MediaType, Status, episode and chapter progress logic
+    │   ├── settings.rs # Settings, Language, Theme and ThemePreset, media-folder path logic
     │   └── view.rs     # View enum: the pages in the sidebar
     └── ui/
-        └── nav.rs      # left navigation panel with per-category counts
+        ├── nav.rs      # left navigation panel with per-category counts
+        ├── settings.rs # the Settings page
+        └── theme.rs    # turns a Theme into egui visuals
 ```
 
 ### How it fits together
 
 - `main.rs` starts eframe and hands control to `MediaTrackerApp`.
-- `MediaTrackerApp` (in `app.rs`) owns the in-memory `Vec<MediaEntry>`. On startup it calls `storage::load`; after every change (add, edit, delete, and — once the mouse is released — a progress drag) it calls `storage::save`.
-- `storage.rs` serializes entries with `serde`/`serde_json` into the versioned file format described above.
-- `models/media.rs` holds the data types and the pure logic for episode counting and clamping progress when seasons change, which is where most of the unit tests live.
+- `MediaTrackerApp` (in `app.rs`) owns the in-memory `Vec<MediaEntry>` and the `Settings`. On startup it calls `storage::load` and `storage::load_settings`; after every change (add, edit, delete, and — once the mouse is released — a progress drag) it calls `storage::save`. Settings are saved once the pointer is released and no settings text box is being edited, and again when the app exits.
+- `storage.rs` serializes entries and settings with `serde`/`serde_json`. Both files are written atomically.
+- `models/media.rs` holds the data types and the pure logic for episode and chapter counting and for clamping progress when seasons or volumes change. Episodes and chapters share the same helper functions.
+- `i18n.rs` holds every UI text. Each text is one line in the `texts!` table with its English, German and Dutch version, so a missing translation is a compile error. Names of categories, statuses and views, and texts with numbers in them, are small functions in the same file.
+- `ui/theme.rs` converts the active `Theme` into egui `Visuals` and applies it. It runs on startup and whenever the theme changes.
+- Linked files: `Settings::resolve_file` turns the stored path into a real one (relative paths live in the media folder); the **Open** button calls `open::that_detached` on it. File and folder pickers come from the `rfd` crate.
 
 ### Common commands
 
@@ -151,26 +176,34 @@ cargo build --release     # optimized build
 
 `cargo test` runs the unit tests, which cover:
 
-- storage: save/load round trip, missing file, corrupt-file backup, newer-format rejection and loading of older save files;
-- episode math: totals, watched counts across seasons and progress clamping;
-- the add/edit dialog logic (ratings only for completed entries, seasons only for TV/Anime, progress kept when editing) and tag parsing;
-- sidebar counts and the modal-dialog backdrop layering.
+- storage: save/load round trip, missing file, corrupt-file backup, newer-format rejection, loading of version 1 files, and the same for `settings.json`;
+- episode and chapter math: totals, watched/read counts across seasons/volumes and progress clamping;
+- the add/edit dialog logic (ratings only for completed entries, seasons only for TV/Anime, volumes and chapters only for Manga/Books/Comics, progress kept when editing, linked files) and tag parsing;
+- settings logic: theme presets, resolving and storing file paths relative to the media folder;
+- translations (every text exists in every language) and a smoke test that renders every page and the dialog in all three languages;
+- theme application, sidebar counts and the modal-dialog backdrop layering.
 
-Tests that touch the disk use temporary directories, never your real save file.
+Tests that touch the disk use temporary directories, never your real save files, and no test launches an external program.
 
 ### Changing the save format
 
-If you change the on-disk layout in a way older builds cannot read, bump `FORMAT_VERSION` in `src/storage.rs`. New fields that older files lack should be marked `#[serde(default)]` so existing save files keep loading (see the `tags`, `nsfw`, `season_episodes` and `progress` fields in `MediaEntry`).
+If you change the on-disk layout in a way older builds cannot read, bump `FORMAT_VERSION` in `src/storage.rs` (it is 2 since volumes, chapters and linked files were added). New fields that older files lack should be marked `#[serde(default)]` so existing save files keep loading (see the `tags`, `volume_chapters` and `file` fields in `MediaEntry`). `Settings` uses `#[serde(default)]` on the whole struct, so new settings need no version bump.
 
 ### Adding a new category
 
-1. Add a variant to `MediaType` in `src/models/media.rs` (and to `as_str`, `all` and `from_view`).
-2. Add a matching variant and label to `View` in `src/models/view.rs`.
-3. Add it to the category list in `src/ui/nav.rs` and to the `match` in `ui()` in `src/app.rs`.
+1. Add a variant to `MediaType` in `src/models/media.rs` (and to `all`, `from_view` and, if it has episodes or chapters, `has_episodes` / `has_chapters`).
+2. Add a matching variant to `View` in `src/models/view.rs`.
+3. Add its translated names to `media_type_name` and `view_label` in `src/i18n.rs`.
+4. Add it to the category list in `src/ui/nav.rs`.
+
+### Adding a language or a text
+
+- **New text:** add one line to the `texts!` table in `src/i18n.rs` with all three translations, then use `t(lang, Text::YourText)`.
+- **New language:** add a variant to `Language` in `src/models/settings.rs` (and to `all` and `native_name`), extend `index()` in `src/i18n.rs`, change the translation arrays from three to four entries (the `texts!` macro and the `pick(...)` helper), then add the new translation to each `texts!` line. The compiler points at every place that needs it.
 
 ## Contributing
 
-The Author will not accept any requests. You may clone/fork this repository if you want to keep developing it.
+Issues and pull requests are welcome. Please run `cargo test` and `cargo clippy` before opening a pull request.
 
 ## License
 
