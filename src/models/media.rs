@@ -116,6 +116,10 @@ pub struct MediaEntry {
     /// the settings; absolute paths are used as they are.
     #[serde(default)]
     pub file: Option<String>,
+    /// Store / listing URL for a video game (Steam, itch.io, Game Jolt, Epic,
+    /// EA, …). Used to fetch the game title. `default` keeps older saves loadable.
+    #[serde(default)]
+    pub game_url: Option<String>,
 }
 
 /// The last episode watched: a (1-based) season and an episode within it.
@@ -186,6 +190,7 @@ impl MediaEntry {
             volume_chapters: Vec::new(),
             chapter_progress: ChapterProgress::default(),
             file: None,
+            game_url: None,
         }
     }
 

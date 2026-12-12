@@ -134,10 +134,23 @@ texts! {
     PageColor => ["Page background", "Seitenhintergrund", "Paginaachtergrond"],
     TextColor => ["Text color", "Textfarbe", "Tekstkleur"],
     AccentColor => ["Accent color", "Akzentfarbe", "Accentkleur"],
+    AccentColorEnd => ["Accent end", "Akzentende", "Accent einde"],
     ThemeEditHint => [
-        "Changing a color switches to the Custom theme.",
-        "Wenn du eine Farbe änderst, wird das benutzerdefinierte Design verwendet.",
-        "Als je een kleur wijzigt, wordt het aangepaste thema gebruikt."
+        "Changing a color switches to the Custom theme. Accent uses a gradient from start to end.",
+        "Wenn du eine Farbe änderst, wird das benutzerdefinierte Design verwendet. Der Akzent ist ein Verlauf von Anfang bis Ende.",
+        "Als je een kleur wijzigt, wordt het aangepaste thema gebruikt. Het accent is een verloop van begin tot eind."
+    ],
+    GameUrl => ["Game URL", "Spiel-URL", "Game-URL"],
+    GameUrlHint => [
+        "Steam, itch.io, Game Jolt, Epic, EA…",
+        "Steam, itch.io, Game Jolt, Epic, EA…",
+        "Steam, itch.io, Game Jolt, Epic, EA…"
+    ],
+    FetchTitle => ["Fetch title", "Titel holen", "Titel ophalen"],
+    FetchTitleFailed => [
+        "Could not fetch the game title from that URL.",
+        "Titel konnte von dieser URL nicht geladen werden.",
+        "Kon de gametitel niet ophalen van die URL."
     ],
     MediaFolder => ["Media folder", "Medienordner", "Mediamap"],
     MediaFolderHelp => [
@@ -180,10 +193,17 @@ pub fn media_type_name(lang: Language, media_type: MediaType) -> &'static str {
     }
 }
 
-/// Translated name of a status.
-pub fn status_name(lang: Language, status: Status) -> &'static str {
+/// Translated name of a status, adjusted for the media type
+/// (e.g. "Playing" for games, "Reading" for books/manga/comics).
+pub fn status_name(lang: Language, status: Status, media_type: MediaType) -> &'static str {
     match status {
-        Status::Watching => pick(lang, "Watching", "Laufend", "Bezig"),
+        Status::Watching => match media_type {
+            MediaType::VideoGame => pick(lang, "Playing", "Spielt", "Speelt"),
+            MediaType::Manga | MediaType::Book | MediaType::Comic => {
+                pick(lang, "Reading", "Liest", "Leest")
+            }
+            _ => pick(lang, "Watching", "Laufend", "Bezig"),
+        },
         Status::Completed => pick(lang, "Completed", "Abgeschlossen", "Voltooid"),
         Status::Planned => pick(lang, "Planned", "Geplant", "Gepland"),
         Status::OnHold => pick(lang, "On Hold", "Pausiert", "Gepauzeerd"),
@@ -309,8 +329,28 @@ mod tests {
         assert_eq!(media_type_name(Language::German, MediaType::Book), "Buch");
         assert_eq!(media_type_name(Language::Dutch, MediaType::Book), "Boek");
         assert_eq!(
-            status_name(Language::German, Status::Completed),
+            status_name(Language::German, Status::Completed, MediaType::Movie),
             "Abgeschlossen"
+        );
+        assert_eq!(
+            status_name(Language::English, Status::Watching, MediaType::VideoGame),
+            "Playing"
+        );
+        assert_eq!(
+            status_name(Language::English, Status::Watching, MediaType::Manga),
+            "Reading"
+        );
+        assert_eq!(
+            status_name(Language::English, Status::Watching, MediaType::Book),
+            "Reading"
+        );
+        assert_eq!(
+            status_name(Language::English, Status::Watching, MediaType::Comic),
+            "Reading"
+        );
+        assert_eq!(
+            status_name(Language::English, Status::Watching, MediaType::Anime),
+            "Watching"
         );
         assert_eq!(view_label(Language::Dutch, View::Settings), "Instellingen");
         assert_eq!(view_label(Language::German, View::Browse), "Durchsuchen");
@@ -321,9 +361,9 @@ mod tests {
         for lang in Language::all() {
             for media_type in MediaType::all() {
                 assert!(!media_type_name(lang, media_type).is_empty());
-            }
-            for status in Status::all() {
-                assert!(!status_name(lang, status).is_empty());
+                for status in Status::all() {
+                    assert!(!status_name(lang, status, media_type).is_empty());
+                }
             }
         }
     }

@@ -106,6 +106,10 @@ pub fn show_settings(
                 ui.label(t(lang, Text::AccentColor));
                 ui.color_edit_button_srgb(&mut theme.accent);
                 ui.end_row();
+
+                ui.label(t(lang, Text::AccentColorEnd));
+                ui.color_edit_button_srgb(&mut theme.accent_end);
+                ui.end_row();
             });
 
         if theme != settings.custom_theme {

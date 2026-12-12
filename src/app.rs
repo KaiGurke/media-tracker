@@ -18,6 +18,94 @@ const MAX_ITEMS: u32 = 9999;
 /// nothing to copy.
 const DEFAULT_ITEMS: u32 = 12;
 
+/// Fetch a game title from a store / listing page URL (Steam, itch.io, …).
+/// Uses the Open Graph title when present, otherwise the HTML `<title>`.
+fn fetch_game_title(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("empty url".into());
+    }
+    let url = if url.starts_with("http://") || url.starts_with("https://") {
+        url.to_string()
+    } else {
+        format!("https://{url}")
+    };
+
+    let body = ureq::get(&url)
+        .set("User-Agent", "media-tracker/0.1")
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+
+    // Prefer og:title
+    if let Some(title) = extract_meta_content(&body, "og:title") {
+        return Ok(clean_title(&title));
+    }
+    // Fall back to <title>…</title>
+    if let Some(start) = body.to_lowercase().find("<title") {
+        let after = &body[start..];
+        if let Some(gt) = after.find('>') {
+            let rest = &after[gt + 1..];
+            if let Some(end) = rest.to_lowercase().find("</title>") {
+                return Ok(clean_title(&rest[..end]));
+            }
+        }
+    }
+    Err("no title found".into())
+}
+
+fn extract_meta_content(html: &str, property: &str) -> Option<String> {
+    // Look for property="…" or name="…" with a content attribute nearby.
+    let lower = html.to_lowercase();
+    let needle = format!("property=\"{property}\"");
+    let needle2 = format!("name=\"{property}\"");
+    let idx = lower
+        .find(&needle)
+        .or_else(|| lower.find(&needle2))?;
+    // Search a window around the match for content="…"
+    let window_start = idx.saturating_sub(80);
+    let window_end = (idx + 200).min(html.len());
+    let window = &html[window_start..window_end];
+    let window_lower = window.to_lowercase();
+    let content_key = "content=\"";
+    let c = window_lower.find(content_key)?;
+    let value_start = c + content_key.len();
+    let value_end = window[value_start..].find('"')? + value_start;
+    Some(window[value_start..value_end].to_string())
+}
+
+fn clean_title(raw: &str) -> String {
+    // Decode a few common HTML entities and strip store suffixes.
+    let mut s = raw
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
+        .to_string();
+    // Common store title suffixes
+    for suffix in [
+        " on Steam",
+        " · Steam",
+        " for PC - Epic Games Store",
+        " | Epic Games Store",
+        " for Windows",
+        " on itch.io",
+        " - itch.io",
+        " | Game Jolt",
+        " on Game Jolt",
+        " | EA App",
+        " on EA App",
+    ] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+    s
+}
+
 /// Page background: a bit darker than the navigation panel, which keeps the
 /// theme's regular `panel_fill`. Works for both dark and light themes.
 fn page_background(visuals: &egui::Visuals) -> Color32 {
@@ -90,6 +178,10 @@ pub struct MediaTrackerApp {
     form_chapter_progress: ChapterProgress,
     /// Linked file as stored in the entry; empty means none.
     form_file: String,
+    /// Store / listing URL for video games; empty means none.
+    form_game_url: String,
+    /// Last error while fetching a game title from a URL (dismissable).
+    form_fetch_error: Option<String>,
 
     /// Progress was changed in the list and still has to be written to disk.
     progress_dirty: bool,
@@ -243,6 +335,8 @@ impl MediaTrackerApp {
             form_volumes: Vec::new(),
             form_chapter_progress: ChapterProgress::default(),
             form_file: String::new(),
+            form_game_url: String::new(),
+            form_fetch_error: None,
             progress_dirty: false,
         }
     }
@@ -460,6 +554,8 @@ impl MediaTrackerApp {
         self.form_volumes.clear();
         self.form_chapter_progress = ChapterProgress::default();
         self.form_file.clear();
+        self.form_game_url.clear();
+        self.form_fetch_error = None;
         self.dialog_open = true;
     }
 
@@ -479,6 +575,8 @@ impl MediaTrackerApp {
             self.form_volumes = entry.volume_chapters.clone();
             self.form_chapter_progress = entry.chapter_progress;
             self.form_file = entry.file.clone().unwrap_or_default();
+            self.form_game_url = entry.game_url.clone().unwrap_or_default();
+            self.form_fetch_error = None;
             self.dialog_open = true;
         }
     }
@@ -537,6 +635,12 @@ impl MediaTrackerApp {
                 ChapterProgress::default()
             },
             file: (!file.is_empty()).then(|| file.to_string()),
+            game_url: if self.form_category == MediaType::VideoGame {
+                let url = self.form_game_url.trim();
+                (!url.is_empty()).then(|| url.to_string())
+            } else {
+                None
+            },
         };
         entry.clamp_progress();
 
@@ -593,6 +697,42 @@ impl MediaTrackerApp {
         }
     }
 
+    /// Game store / listing URL for video games. Pasting a link and clicking
+    /// "Fetch title" (or leaving the field) pulls the page title into the form.
+    fn show_game_url_editor(&mut self, ui: &mut egui::Ui) {
+        let lang = self.settings.language;
+        ui.label(t(lang, Text::GameUrl));
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.form_game_url)
+                    .desired_width(230.0)
+                    .hint_text(t(lang, Text::GameUrlHint)),
+            );
+            let fetch_clicked = ui.button(t(lang, Text::FetchTitle)).clicked();
+            let should_fetch = fetch_clicked
+                || (response.lost_focus()
+                    && !self.form_game_url.trim().is_empty()
+                    && self.form_title.trim().is_empty());
+            if should_fetch {
+                match fetch_game_title(self.form_game_url.trim()) {
+                    Ok(title) if !title.is_empty() => {
+                        self.form_title = title;
+                        self.form_fetch_error = None;
+                    }
+                    Ok(_) => {
+                        self.form_fetch_error = Some(t(lang, Text::FetchTitleFailed).to_string());
+                    }
+                    Err(_) => {
+                        self.form_fetch_error = Some(t(lang, Text::FetchTitleFailed).to_string());
+                    }
+                }
+            }
+        });
+        if let Some(err) = &self.form_fetch_error {
+            ui.colored_label(Color32::LIGHT_RED, err);
+        }
+    }
+
     /// The linked file: a path box, a picker that starts in the media folder
     /// from the settings, and a button to remove the link.
     fn show_file_editor(&mut self, ui: &mut egui::Ui) {
@@ -604,10 +744,10 @@ impl MediaTrackerApp {
                     .desired_width(230.0)
                     .hint_text(t(lang, Text::FileHint)),
             );
-            if ui.button(t(lang, Text::ChooseFile)).clicked()
-                && let Some(file) = self.choose_file()
-            {
-                self.form_file = file;
+            if ui.button(t(lang, Text::ChooseFile)).clicked() {
+                if let Some(file) = self.choose_file() {
+                    self.form_file = file;
+                }
             }
             if !self.form_file.is_empty() && ui.button(t(lang, Text::ClearFile)).clicked() {
                 self.form_file.clear();
@@ -661,17 +801,21 @@ impl MediaTrackerApp {
                 );
                 ui.add_space(8.0);
 
-                // Status dropdown
+                // Status dropdown (labels depend on category: Playing / Reading / Watching)
                 ui.label(t(lang, Text::Status));
                 egui::ComboBox::from_id_salt("form_status")
-                    .selected_text(i18n::status_name(lang, self.form_status))
+                    .selected_text(i18n::status_name(
+                        lang,
+                        self.form_status,
+                        self.form_category,
+                    ))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for status in Status::all() {
                             ui.selectable_value(
                                 &mut self.form_status,
                                 status,
-                                i18n::status_name(lang, status),
+                                i18n::status_name(lang, status, self.form_category),
                             );
                         }
                     });
@@ -705,6 +849,12 @@ impl MediaTrackerApp {
                     ui.add_space(8.0);
                 }
 
+                // Game store URL (Video Games only) — can auto-fill the title
+                if self.form_category == MediaType::VideoGame {
+                    self.show_game_url_editor(ui);
+                    ui.add_space(8.0);
+                }
+
                 // Rating (only once the entry is completed)
                 if self.form_status == Status::Completed {
                     ui.label(t(lang, Text::Rating));
@@ -735,18 +885,25 @@ impl MediaTrackerApp {
                 );
                 ui.add_space(16.0);
 
-                // Buttons centered at bottom
-                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                // Add/Save and Cancel centered in the panel
+                ui.vertical_centered(|ui| {
                     ui.horizontal(|ui| {
                         let add_label = if is_edit {
                             t(lang, Text::Save)
                         } else {
                             t(lang, Text::Add)
                         };
-                        if ui.button(add_label).clicked() {
+                        if ui
+                            .add_sized([100.0, 28.0], egui::Button::new(add_label))
+                            .clicked()
+                        {
                             self.submit_dialog();
                         }
-                        if ui.button(t(lang, Text::Cancel)).clicked() {
+                        ui.add_space(12.0);
+                        if ui
+                            .add_sized([100.0, 28.0], egui::Button::new(t(lang, Text::Cancel)))
+                            .clicked()
+                        {
                             self.close_dialog();
                         }
                     });
@@ -765,14 +922,14 @@ impl MediaTrackerApp {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| filter_type.is_none_or(|t| e.media_type == t))
+            .filter(|(_, e)| filter_type.map_or(true, |t| e.media_type == t))
             .filter(|(_, e)| {
                 query.is_empty()
                     || e.title.to_lowercase().contains(&query)
                     || e.notes.to_lowercase().contains(&query)
                     || e.tags.iter().any(|t| t.to_lowercase().contains(&query))
                     || e.status.as_str().to_lowercase().contains(&query)
-                    || i18n::status_name(lang, e.status)
+                    || i18n::status_name(lang, e.status, e.media_type)
                         .to_lowercase()
                         .contains(&query)
             })
@@ -816,13 +973,17 @@ impl MediaTrackerApp {
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label(i18n::status_name(lang, entry.status));
+                                ui.label(i18n::status_name(
+                                    lang,
+                                    entry.status,
+                                    entry.media_type,
+                                ));
                                 if entry.status == Status::Completed && entry.rating > 0 {
                                     ui.label(format!("· ★ {}", entry.rating));
                                 }
                             });
-                            if entry.has_episode_tracking()
-                                && let Some((season, episode)) = show_progress(
+                            if entry.has_episode_tracking() {
+                                if let Some((season, episode)) = show_progress(
                                     ui,
                                     ("progress_season", index),
                                     lang,
@@ -835,12 +996,13 @@ impl MediaTrackerApp {
                                             episode,
                                         })
                                     },
-                                )
-                            {
-                                episode_change = Some((index, EpisodeProgress { season, episode }));
+                                ) {
+                                    episode_change =
+                                        Some((index, EpisodeProgress { season, episode }));
+                                }
                             }
-                            if entry.has_chapter_tracking()
-                                && let Some((volume, chapter)) = show_progress(
+                            if entry.has_chapter_tracking() {
+                                if let Some((volume, chapter)) = show_progress(
                                     ui,
                                     ("progress_volume", index),
                                     lang,
@@ -853,9 +1015,10 @@ impl MediaTrackerApp {
                                     |volume, chapter| {
                                         entry.chapters_read_at(ChapterProgress { volume, chapter })
                                     },
-                                )
-                            {
-                                chapter_change = Some((index, ChapterProgress { volume, chapter }));
+                                ) {
+                                    chapter_change =
+                                        Some((index, ChapterProgress { volume, chapter }));
+                                }
                             }
                             if !entry.tags.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -876,16 +1039,17 @@ impl MediaTrackerApp {
                             if ui.small_button(t(lang, Text::Edit)).clicked() {
                                 to_edit = Some(index);
                             }
-                            if let Some(file) = &entry.file
-                                && ui
+                            if let Some(file) = &entry.file {
+                                if ui
                                     .small_button(format!("▶ {}", t(lang, Text::Open)))
                                     .on_hover_text(format!(
                                         "{}\n{file}",
                                         t(lang, Text::OpenTooltip)
                                     ))
                                     .clicked()
-                            {
-                                to_open = Some(index);
+                                {
+                                    to_open = Some(index);
+                                }
                             }
                         });
                     });
@@ -895,17 +1059,17 @@ impl MediaTrackerApp {
         });
 
         // Apply before deleting, so the index still points at the right entry.
-        if let Some((index, progress)) = episode_change
-            && let Some(entry) = self.entries.get_mut(index)
-        {
-            entry.progress = progress;
-            self.progress_dirty = true;
+        if let Some((index, progress)) = episode_change {
+            if let Some(entry) = self.entries.get_mut(index) {
+                entry.progress = progress;
+                self.progress_dirty = true;
+            }
         }
-        if let Some((index, progress)) = chapter_change
-            && let Some(entry) = self.entries.get_mut(index)
-        {
-            entry.chapter_progress = progress;
-            self.progress_dirty = true;
+        if let Some((index, progress)) = chapter_change {
+            if let Some(entry) = self.entries.get_mut(index) {
+                entry.chapter_progress = progress;
+                self.progress_dirty = true;
+            }
         }
         if let Some(index) = to_open {
             self.open_entry_file(index);

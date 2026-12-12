@@ -43,6 +43,11 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
     visuals
 }
 
+/// Id used to store the accent gradient end color on the egui context.
+pub fn accent_end_id() -> egui::Id {
+    egui::Id::unique(concat!("media_tracker_accent_end"))
+}
+
 /// Makes `ctx` use `theme`, or follow the system light/dark setting for `None`.
 pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
     match theme {
@@ -51,6 +56,7 @@ pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
             ctx.set_visuals_of(egui::Theme::Dark, egui::Visuals::dark());
             ctx.set_visuals_of(egui::Theme::Light, egui::Visuals::light());
             ctx.set_theme(egui::ThemePreference::System);
+            ctx.data_mut(|d| d.insert_temp(accent_end_id(), None::<Color32>));
         }
         Some(theme) => {
             let (which, preference) = if theme.dark {
@@ -60,8 +66,15 @@ pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
             };
             ctx.set_visuals_of(which, visuals_for(&theme));
             ctx.set_theme(preference);
+            let end = color(theme.accent_end);
+            ctx.data_mut(|d| d.insert_temp(accent_end_id(), Some(end)));
         }
     }
+}
+
+/// Accent gradient end color, if a custom theme is active.
+pub fn accent_end(ctx: &egui::Context) -> Option<Color32> {
+    ctx.data(|d| d.get_temp::<Option<Color32>>(accent_end_id()).flatten())
 }
 
 #[cfg(test)]
@@ -85,6 +98,7 @@ mod tests {
             page: [4, 5, 6],
             text: [7, 8, 9],
             accent: [10, 200, 30],
+            accent_end: [30, 100, 200],
         };
         let visuals = visuals_for(&theme);
         assert!(!visuals.dark_mode);
@@ -107,6 +121,10 @@ mod tests {
             ctx.global_style().visuals.panel_fill,
             Color32::from_rgb(22, 27, 45)
         );
+        assert_eq!(
+            accent_end(&ctx),
+            Some(Color32::from_rgb(200, 140, 255))
+        );
 
         apply(&ctx, Some(Theme::light()));
         assert_eq!(ctx.theme(), egui::Theme::Light);
@@ -114,5 +132,12 @@ mod tests {
             ctx.global_style().visuals.panel_fill,
             Color32::from_rgb(248, 248, 248)
         );
+        assert_eq!(
+            accent_end(&ctx),
+            Some(Color32::from_rgb(120, 80, 220))
+        );
+
+        apply(&ctx, None);
+        assert_eq!(accent_end(&ctx), None);
     }
 }

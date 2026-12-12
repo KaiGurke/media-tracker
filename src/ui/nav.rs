@@ -29,6 +29,47 @@ fn count_for(view: View, entries: &[MediaEntry]) -> usize {
     }
 }
 
+/// Paint a horizontal accent gradient over `rect` (used for selected nav items).
+fn paint_accent_gradient(ui: &egui::Ui, rect: egui::Rect) {
+    let start = ui.visuals().selection.bg_fill;
+    let end = crate::ui::theme::accent_end(ui.ctx()).unwrap_or_else(|| {
+        egui::Color32::from_rgb(
+            start.r().saturating_add(40).min(255),
+            start.g().saturating_sub(20),
+            start.b().saturating_add(60).min(255),
+        )
+    });
+    let mut mesh = egui::epaint::Mesh::with_texture(egui::TextureId::default());
+    let left = rect.left_top();
+    let right = rect.right_top();
+    let bottom_left = rect.left_bottom();
+    let bottom_right = rect.right_bottom();
+    let i0 = mesh.vertices.len() as u32;
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: left,
+        uv: egui::pos2(0.0, 0.0),
+        color: start,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: right,
+        uv: egui::pos2(1.0, 0.0),
+        color: end,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: bottom_right,
+        uv: egui::pos2(1.0, 1.0),
+        color: end,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: bottom_left,
+        uv: egui::pos2(0.0, 1.0),
+        color: start,
+    });
+    mesh.indices
+        .extend_from_slice(&[i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 /// A navigation button with an optional item count on the right.
 /// The count is left out when it is 0. Returns `true` when clicked.
 fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> bool {
@@ -39,6 +80,19 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> b
         })
         .inner;
 
+    // Overlay a gradient on the selected item so the accent reads as a gradient.
+    if selected {
+        paint_accent_gradient(ui, response.rect);
+        // Redraw the label text on top of the gradient.
+        ui.painter().text(
+            response.rect.left_center() + egui::vec2(ui.spacing().button_padding.x, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(BUTTON_SIZE),
+            ui.visuals().selection.stroke.color,
+        );
+    }
+
     if count > 0 {
         ui.painter().text(
             egui::pos2(
@@ -48,7 +102,11 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> b
             egui::Align2::RIGHT_CENTER,
             count.to_string(),
             egui::FontId::proportional(COUNT_SIZE),
-            ui.visuals().weak_text_color(),
+            if selected {
+                ui.visuals().selection.stroke.color
+            } else {
+                ui.visuals().weak_text_color()
+            },
         );
     }
 

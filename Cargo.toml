@@ -1,7 +1,7 @@
 [package]
 name = "media-tracker"
 version = "0.1.0"
-edition = "2024"
+edition = "2021"
 
 [dependencies]
 dirs = "7.0.0"
@@ -10,3 +10,4 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 rfd = "0.18"
 open = "5.4"
+ureq = "2.12"

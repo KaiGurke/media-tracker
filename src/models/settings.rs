@@ -65,8 +65,16 @@ pub struct Theme {
     pub page: [u8; 3],
     /// Text color.
     pub text: [u8; 3],
-    /// Selection highlight and links.
+    /// Accent gradient start (selection, links).
     pub accent: [u8; 3],
+    /// Accent gradient end. Falls back to a shifted `accent` when missing
+    /// from older settings files.
+    #[serde(default = "default_accent_end")]
+    pub accent_end: [u8; 3],
+}
+
+fn default_accent_end() -> [u8; 3] {
+    [160, 100, 255]
 }
 
 impl Default for Theme {
@@ -83,6 +91,7 @@ impl Theme {
             page: [16, 16, 16],
             text: [210, 210, 210],
             accent: [90, 170, 255],
+            accent_end: [180, 100, 255],
         }
     }
 
@@ -93,6 +102,7 @@ impl Theme {
             page: [229, 229, 229],
             text: [30, 30, 30],
             accent: [0, 120, 215],
+            accent_end: [120, 80, 220],
         }
     }
 
@@ -103,6 +113,7 @@ impl Theme {
             page: [13, 17, 30],
             text: [205, 214, 244],
             accent: [137, 180, 250],
+            accent_end: [200, 140, 255],
         }
     }
 
@@ -113,6 +124,7 @@ impl Theme {
             page: [18, 26, 21],
             text: [208, 224, 210],
             accent: [120, 200, 130],
+            accent_end: [80, 180, 200],
         }
     }
 
