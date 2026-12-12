@@ -2,10 +2,61 @@
 
 use eframe::egui;
 
-use crate::models::View;
+use crate::models::{MediaEntry, MediaType, View};
+
+/// Font size of the navigation buttons.
+const BUTTON_SIZE: f32 = 17.0;
+/// Font size of the section titles ("Categories", "Preferences").
+const TITLE_SIZE: f32 = 11.0;
+/// Font size of the item counts shown at the right of a button.
+const COUNT_SIZE: f32 = 14.0;
+
+/// How many items belong to `view`: everything for Browse, the matching
+/// category for a category page, and 0 for pages that list nothing.
+fn count_for(view: View, entries: &[MediaEntry]) -> usize {
+    match view {
+        View::Browse => entries.len(),
+        View::Settings => 0,
+        _ => MediaType::from_view(view)
+            .map(|media_type| entries.iter().filter(|e| e.media_type == media_type).count())
+            .unwrap_or(0),
+    }
+}
+
+/// A navigation button with an optional item count on the right.
+/// The count is left out when it is 0. Returns `true` when clicked.
+fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> bool {
+    // Justified layout: the button fills the row, so the highlight spans the panel.
+    let response = ui
+        .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+            ui.selectable_label(selected, egui::RichText::new(label).size(BUTTON_SIZE))
+        })
+        .inner;
+
+    if count > 0 {
+        ui.painter().text(
+            egui::pos2(
+                response.rect.right() - ui.spacing().button_padding.x,
+                response.rect.center().y,
+            ),
+            egui::Align2::RIGHT_CENTER,
+            count.to_string(),
+            egui::FontId::proportional(COUNT_SIZE),
+            ui.visuals().weak_text_color(),
+        );
+    }
+
+    response.clicked()
+}
+
+/// A small section title shown above a separator.
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).strong().size(TITLE_SIZE));
+    ui.separator();
+}
 
 /// Draws the left navigation bar and updates `current_view` when the user clicks.
-pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View) {
+pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View, entries: &[MediaEntry]) {
     egui::Panel::left("nav_panel")
         .exact_size(200.0)
         .resizable(false)
@@ -13,18 +64,15 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View) {
             ui.add_space(8.0);
 
             // Browse
-            if ui
-                .selectable_label(*current_view == View::Browse, "Browse")
-                .clicked()
-            {
+            let count = count_for(View::Browse, entries);
+            if nav_button(ui, *current_view == View::Browse, "Browse", count) {
                 *current_view = View::Browse;
             }
 
             ui.add_space(16.0);
 
-            // Categories header
-            ui.label(egui::RichText::new("Categories").strong().size(14.0));
-            ui.separator();
+            // Categories
+            section_title(ui, "Categories");
             ui.add_space(4.0);
 
             for view in [
@@ -33,24 +81,22 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View) {
                 View::Anime,
                 View::Manga,
                 View::VideoGames,
+                View::Books,
+                View::Comics,
             ] {
-                if ui
-                    .selectable_label(*current_view == view, view.label())
-                    .clicked()
-                {
+                let count = count_for(view, entries);
+                if nav_button(ui, *current_view == view, view.label(), count) {
                     *current_view = view;
                 }
             }
 
-            ui.add_space(8.0);
-            ui.separator();
+            ui.add_space(16.0);
+
+            // Preferences
+            section_title(ui, "Preferences");
             ui.add_space(4.0);
 
-            // Settings
-            if ui
-                .selectable_label(*current_view == View::Settings, "Settings")
-                .clicked()
-            {
+            if nav_button(ui, *current_view == View::Settings, "Settings", 0) {
                 *current_view = View::Settings;
             }
 
@@ -58,7 +104,7 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View) {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new("by KaiGurke using Grok")
+                    egui::RichText::new("by KaiGurke using AI")
                         .small()
                         .weak(),
                 );
@@ -70,4 +116,64 @@ pub fn show_nav(ui: &mut egui::Ui, current_view: &mut View) {
                 ui.add_space(8.0);
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{EpisodeProgress, Status};
+
+    fn entry(media_type: MediaType) -> MediaEntry {
+        MediaEntry {
+            title: "x".into(),
+            media_type,
+            status: Status::Planned,
+            rating: 0,
+            notes: String::new(),
+            tags: Vec::new(),
+            nsfw: false,
+            season_episodes: Vec::new(),
+            progress: EpisodeProgress::default(),
+        }
+    }
+
+    #[test]
+    fn counts_books_and_comics() {
+        let entries = vec![
+            entry(MediaType::Book),
+            entry(MediaType::Book),
+            entry(MediaType::Book),
+            entry(MediaType::Comic),
+        ];
+
+        assert_eq!(count_for(View::Books, &entries), 3);
+        assert_eq!(count_for(View::Comics, &entries), 1);
+        assert_eq!(count_for(View::Browse, &entries), 4);
+        assert_eq!(count_for(View::Manga, &entries), 0);
+    }
+
+    #[test]
+    fn counts_total_and_per_category() {
+        let entries = vec![
+            entry(MediaType::Anime),
+            entry(MediaType::Anime),
+            entry(MediaType::Movie),
+            entry(MediaType::VideoGame),
+        ];
+
+        assert_eq!(count_for(View::Browse, &entries), 4);
+        assert_eq!(count_for(View::Anime, &entries), 2);
+        assert_eq!(count_for(View::Movies, &entries), 1);
+        assert_eq!(count_for(View::VideoGames, &entries), 1);
+        // Categories with no items count 0, which the nav hides.
+        assert_eq!(count_for(View::Tv, &entries), 0);
+        assert_eq!(count_for(View::Manga, &entries), 0);
+        assert_eq!(count_for(View::Settings, &entries), 0);
+    }
+
+    #[test]
+    fn empty_list_counts_zero_everywhere() {
+        assert_eq!(count_for(View::Browse, &[]), 0);
+        assert_eq!(count_for(View::Anime, &[]), 0);
+    }
 }

@@ -8,6 +8,8 @@ pub enum View {
     Anime,
     Manga,
     VideoGames,
+    Books,
+    Comics,
     Settings,
 }
 
@@ -20,15 +22,14 @@ impl View {
             View::Anime => "Anime",
             View::Manga => "Manga",
             View::VideoGames => "Video Games",
+            View::Books => "Books",
+            View::Comics => "Comics",
             View::Settings => "Settings",
         }
     }
 
     /// Whether this view should show the top search bar.
     pub fn shows_search(&self) -> bool {
-        matches!(
-            self,
-            View::Browse | View::Movies | View::Tv | View::Anime | View::Manga | View::VideoGames
-        )
+        !matches!(self, View::Settings)
     }
 }

@@ -2,6 +2,7 @@
 
 mod app;
 mod models;
+mod storage;
 mod ui;
 
 use app::MediaTrackerApp;
@@ -18,6 +19,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Media Tracker",
         options,
-        Box::new(|_cc| Ok(Box::new(MediaTrackerApp::default()))),
+        Box::new(|_cc| Ok(Box::new(MediaTrackerApp::new()))),
     )
 }
