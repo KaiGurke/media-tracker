@@ -187,6 +187,41 @@ pub struct MediaTrackerApp {
     progress_dirty: bool,
 }
 
+/// Height shared by the search box and the add button, so they line up.
+const SEARCH_ROW_HEIGHT: f32 = 28.0;
+const ADD_BUTTON_WIDTH: f32 = 28.0;
+
+/// The search box with the "+" (add) button next to it, both exactly
+/// `SEARCH_ROW_HEIGHT` tall. Returns the responses of the search box and the
+/// add button.
+fn search_row(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    hint: &str,
+    add_tooltip: &str,
+) -> (egui::Response, egui::Response) {
+    ui.horizontal(|ui| {
+        ui.label("🔍");
+        let width =
+            (ui.available_width() - ADD_BUTTON_WIDTH - ui.spacing().item_spacing.x).max(60.0);
+        let search = ui.add(
+            egui::TextEdit::singleline(query)
+                .hint_text(hint)
+                .desired_width(width)
+                .min_size(egui::vec2(0.0, SEARCH_ROW_HEIGHT))
+                .align(egui::Align2::LEFT_CENTER),
+        );
+        let add = ui
+            .add_sized(
+                [ADD_BUTTON_WIDTH, SEARCH_ROW_HEIGHT],
+                egui::Button::new("+"),
+            )
+            .on_hover_text(add_tooltip);
+        (search, add)
+    })
+    .inner
+}
+
 /// Id of the dimmed backdrop drawn behind the add/edit dialog.
 fn backdrop_id() -> egui::Id {
     egui::Id::unique("dialog_dim")
@@ -366,22 +401,15 @@ impl eframe::App for MediaTrackerApp {
 
                 // Search bar + Add button (Browse + category pages only)
                 if self.current_view.shows_search() {
-                    ui.horizontal(|ui| {
-                        ui.label("🔍");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.search_query)
-                                .hint_text(t(lang, Text::SearchHint))
-                                .desired_width(ui.available_width() - 40.0),
-                        );
-
-                        if ui
-                            .add_sized([28.0, 24.0], egui::Button::new("+"))
-                            .on_hover_text(t(lang, Text::AddTooltip))
-                            .clicked()
-                        {
-                            self.open_add_dialog();
-                        }
-                    });
+                    let (_, add) = search_row(
+                        ui,
+                        &mut self.search_query,
+                        t(lang, Text::SearchHint),
+                        t(lang, Text::AddTooltip),
+                    );
+                    if add.clicked() {
+                        self.open_add_dialog();
+                    }
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(8.0);
@@ -1462,6 +1490,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn search_box_and_add_button_line_up() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut query = String::new();
+        let mut rects = None;
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let (search, add) = search_row(ui, &mut query, "Search", "Add");
+                rects = Some((search.rect, add.rect));
+            });
+        });
+        output.textures_delta.clear();
+
+        let (search, add) = rects.unwrap();
+        assert!(
+            (search.height() - add.height()).abs() < 0.01,
+            "search box is {} tall but the add button is {}",
+            search.height(),
+            add.height()
+        );
+        assert!((search.top() - add.top()).abs() < 0.01, "tops must match");
+        assert!(
+            (search.bottom() - add.bottom()).abs() < 0.01,
+            "bottoms must match"
+        );
+        assert_eq!(search.height(), SEARCH_ROW_HEIGHT);
+        // The search box takes the rest of the row, up to the button.
+        assert!(add.left() > search.right());
+        assert!(add.left() - search.right() < 10.0);
     }
 
     #[test]
