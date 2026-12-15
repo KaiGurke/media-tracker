@@ -4,8 +4,9 @@ use std::path::Path;
 
 use eframe::egui;
 
-use crate::i18n::{Text, t};
+use crate::i18n::{t, Text};
 use crate::models::{Language, Settings, ThemePreset};
+use crate::ui::icons::{self, Icon};
 
 /// What happened on the Settings page this frame.
 #[derive(Default)]
@@ -29,9 +30,9 @@ fn preset_name(lang: Language, preset: ThemePreset) -> &'static str {
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
+fn section(ui: &mut egui::Ui, icon: Icon, title: &str) {
     ui.add_space(12.0);
-    ui.label(egui::RichText::new(title).strong().size(15.0));
+    icons::heading_label(ui, icon, title, 15.0);
     ui.separator();
     ui.add_space(4.0);
 }
@@ -47,7 +48,7 @@ pub fn show_settings(
     let lang = settings.language;
 
     // Language
-    section(ui, t(lang, Text::Language));
+    section(ui, Icon::Languages, t(lang, Text::Language));
     let mut language = settings.language;
     egui::ComboBox::from_id_salt("settings_language")
         .selected_text(language.native_name())
@@ -62,7 +63,7 @@ pub fn show_settings(
     }
 
     // Theme
-    section(ui, t(lang, Text::Theme));
+    section(ui, Icon::Palette, t(lang, Text::Theme));
     let mut preset = settings.theme_preset;
     egui::ComboBox::from_id_salt("settings_theme")
         .selected_text(preset_name(lang, preset))
@@ -123,7 +124,7 @@ pub fn show_settings(
     }
 
     // Media folder
-    section(ui, t(lang, Text::MediaFolder));
+    section(ui, Icon::FolderOpen, t(lang, Text::MediaFolder));
     ui.weak(t(lang, Text::MediaFolderHelp));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -139,7 +140,10 @@ pub fn show_settings(
         }
         outcome.editing_text = response.has_focus();
 
-        if ui.button(t(lang, Text::ChooseFolder)).clicked() {
+        if ui
+            .add(icons::button(Icon::FolderOpen, t(lang, Text::ChooseFolder)))
+            .clicked()
+        {
             let mut dialog = rfd::FileDialog::new();
             if let Some(dir) = settings.media_dir_path().filter(|dir| dir.is_dir()) {
                 dialog = dialog.set_directory(dir);
@@ -152,7 +156,7 @@ pub fn show_settings(
     });
 
     // Where things are stored
-    section(ui, t(lang, Text::Data));
+    section(ui, Icon::Database, t(lang, Text::Data));
     ui.label(t(lang, Text::SettingsSavedTo));
     ui.monospace(data_path.display().to_string());
     ui.add_space(6.0);

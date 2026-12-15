@@ -1,23 +1,36 @@
 //! Left navigation panel.
 
-use eframe::egui;
+use std::f32::consts::{FRAC_PI_2, PI};
 
-use crate::i18n::{self, Text, t};
+use eframe::egui;
+use eframe::egui::epaint::{PathShape, PathStroke};
+
+use crate::i18n::{self, t, Text};
 use crate::models::{Language, MediaEntry, MediaType, View};
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 
 /// Font size of the navigation buttons.
 const BUTTON_SIZE: f32 = 17.0;
+/// Size of the icon in front of a button's label.
+const ICON_SIZE: f32 = 18.0;
 /// Font size of the section titles ("Categories", "Preferences").
 const TITLE_SIZE: f32 = 11.0;
 /// Font size of the item counts shown at the right of a button.
 const COUNT_SIZE: f32 = 14.0;
-/// Height of one navigation button.
-const NAV_BUTTON_HEIGHT: f32 = 30.0;
-/// Thickness of the lighter line along the top edge of each button.
-const TOP_BORDER: f32 = 1.0;
-/// Space between a button's edge and its label / count.
-const BUTTON_TEXT_PAD: f32 = 10.0;
+/// Space between a button's top / bottom edge and its content.
+const PAD_Y: f32 = 6.0;
+/// Space between a button's left / right edge and its content. Always double
+/// the top / bottom padding.
+const PAD_X: f32 = PAD_Y * 2.0;
+/// Space between a button's icon and its label.
+const ICON_GAP: f32 = 8.0;
+/// Corner radius of the buttons.
+const CORNER_RADIUS: f32 = 8.0;
+/// Thickness of the lighter border around each button.
+const BORDER_WIDTH: f32 = 1.0;
+/// How many straight pieces approximate one rounded corner.
+const CORNER_SEGMENTS: usize = 6;
 
 /// How many items belong to `view`: everything for Browse, the matching
 /// category for a category page, and 0 for pages that list nothing.
@@ -46,24 +59,85 @@ fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     )
 }
 
-/// A flat-colored mesh filling `rect` that fades from `left` to `right`.
+/// The points of a rounded rectangle, clockwise from the start of the top edge.
+/// `radius` is limited to half of the shorter side.
+fn rounded_outline(rect: egui::Rect, radius: f32, segments: usize) -> Vec<egui::Pos2> {
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    // (corner center, angle the corner's arc starts at). Screen y points down,
+    // so the angles run clockwise.
+    let corners = [
+        (egui::pos2(rect.left() + radius, rect.top() + radius), PI),
+        (
+            egui::pos2(rect.right() - radius, rect.top() + radius),
+            PI + FRAC_PI_2,
+        ),
+        (
+            egui::pos2(rect.right() - radius, rect.bottom() - radius),
+            0.0,
+        ),
+        (
+            egui::pos2(rect.left() + radius, rect.bottom() - radius),
+            FRAC_PI_2,
+        ),
+    ];
+
+    let mut points = Vec::with_capacity(4 * (segments + 1));
+    for (center, start) in corners {
+        for step in 0..=segments {
+            let angle = start + FRAC_PI_2 * step as f32 / segments as f32;
+            points.push(center + radius * egui::vec2(angle.cos(), angle.sin()));
+        }
+    }
+    points
+}
+
+/// Where `y` lies between the top (0) and the bottom (1) of `rect`.
+fn vertical_position(rect: egui::Rect, y: f32) -> f32 {
+    ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0)
+}
+
+/// A flat-colored, rounded mesh filling `rect` that fades from `top` to
+/// `bottom`.
 ///
 /// The vertices go through `colored_vertex`, which gives them egui's white
 /// texture coordinate. (Using other coordinates makes the mesh sample the font
-/// texture, which mangles the colors.)
-fn gradient_mesh(
+/// texture, which mangles the colors.) The color of every vertex only depends
+/// on its height, so the gradient is exactly vertical.
+fn rounded_gradient_mesh(
     rect: egui::Rect,
-    left: egui::Color32,
-    right: egui::Color32,
+    radius: f32,
+    top: egui::Color32,
+    bottom: egui::Color32,
 ) -> egui::epaint::Mesh {
+    let outline = rounded_outline(rect, radius, CORNER_SEGMENTS);
     let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), left);
-    mesh.colored_vertex(rect.right_top(), right);
-    mesh.colored_vertex(rect.right_bottom(), right);
-    mesh.colored_vertex(rect.left_bottom(), left);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+
+    // A fan of triangles around the center of the (convex) shape.
+    mesh.colored_vertex(rect.center(), mix(top, bottom, 0.5));
+    for point in &outline {
+        mesh.colored_vertex(*point, mix(top, bottom, vertical_position(rect, point.y)));
+    }
+    let count = outline.len() as u32;
+    for i in 0..count {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
+    }
     mesh
+}
+
+/// A rounded border that fades from `top` to `bottom`. Drawn inside `rect`.
+fn rounded_border(
+    rect: egui::Rect,
+    radius: f32,
+    top: egui::Color32,
+    bottom: egui::Color32,
+) -> egui::Shape {
+    let inset = BORDER_WIDTH / 2.0;
+    let line = rect.shrink(inset);
+    let points = rounded_outline(line, radius - inset, CORNER_SEGMENTS);
+    let stroke = PathStroke::new_uv(BORDER_WIDTH, move |bounds, pos| {
+        mix(top, bottom, vertical_position(bounds, pos.y))
+    });
+    egui::Shape::Path(PathShape::closed_line(points, stroke))
 }
 
 /// The accent gradient (start, end) of the active theme.
@@ -94,12 +168,13 @@ fn accent_strength(selected: bool, hovered: bool, pressed: bool) -> f32 {
     }
 }
 
-/// The colors one navigation button is drawn with.
+/// The colors one navigation button is drawn with. The gradient runs from the
+/// top of the button to its bottom.
 struct ButtonStyle {
-    left: egui::Color32,
-    right: egui::Color32,
-    border_left: egui::Color32,
-    border_right: egui::Color32,
+    top: egui::Color32,
+    bottom: egui::Color32,
+    border_top: egui::Color32,
+    border_bottom: egui::Color32,
     text: egui::Color32,
 }
 
@@ -109,28 +184,42 @@ fn button_style(
     (start, end): (egui::Color32, egui::Color32),
     strength: f32,
 ) -> ButtonStyle {
-    let left = mix(panel, start, strength);
-    let right = mix(panel, end, strength);
+    let top = mix(panel, start, strength);
+    let bottom = mix(panel, end, strength);
+    // The border is a lighter version of the accent gradient.
+    let light_start = mix(start, egui::Color32::WHITE, 0.45);
+    let light_end = mix(end, egui::Color32::WHITE, 0.45);
     ButtonStyle {
-        left,
-        right,
-        // The top line is a lighter version of the full accent gradient.
-        border_left: mix(start, egui::Color32::WHITE, 0.45),
-        border_right: mix(end, egui::Color32::WHITE, 0.45),
+        top,
+        bottom,
+        border_top: mix(top, light_start, 0.7),
+        border_bottom: mix(bottom, light_end, 0.7),
         // Strong accents need black or white text; faint ones keep the theme's.
         text: if strength >= 0.5 {
-            theme::contrast_on(mix(left, right, 0.5))
+            theme::contrast_on(mix(top, bottom, 0.5))
         } else {
             text
         },
     }
 }
 
-/// A navigation button with an accent gradient, a thin lighter line along its
-/// top edge and an optional item count on the right (left out when 0).
-/// Returns `true` when clicked.
-fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> bool {
-    let size = egui::vec2(ui.available_width(), NAV_BUTTON_HEIGHT);
+/// The height of a button whose content is `content_height` tall: the content
+/// plus the padding above and below it.
+fn button_height(content_height: f32) -> f32 {
+    content_height + 2.0 * PAD_Y
+}
+
+/// A navigation button: an icon, a label and an optional item count on the
+/// right (left out when 0), on a rounded background with a vertical accent
+/// gradient and a lighter rounded border. Returns `true` when clicked.
+fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count: usize) -> bool {
+    let label_font = egui::FontId::proportional(BUTTON_SIZE);
+    let icon_font = icons::font_id(ICON_SIZE);
+    let content_height = ui
+        .painter()
+        .fonts_mut(|f| f.row_height(&label_font).max(f.row_height(&icon_font)));
+
+    let size = egui::vec2(ui.available_width(), button_height(content_height));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
@@ -151,32 +240,39 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> b
         );
         let painter = ui.painter();
 
-        // Gradient background, then the lighter line on the top edge only.
-        painter.add(egui::Shape::mesh(gradient_mesh(
+        // Gradient background, then the border on top (it also hides the
+        // un-smoothed edge of the background mesh).
+        painter.add(egui::Shape::mesh(rounded_gradient_mesh(
             rect,
-            style.left,
-            style.right,
+            CORNER_RADIUS,
+            style.top,
+            style.bottom,
         )));
-        let top_line = egui::Rect::from_min_max(
-            rect.left_top(),
-            egui::pos2(rect.right(), rect.top() + TOP_BORDER),
-        );
-        painter.add(egui::Shape::mesh(gradient_mesh(
-            top_line,
-            style.border_left,
-            style.border_right,
-        )));
+        painter.add(rounded_border(
+            rect,
+            CORNER_RADIUS,
+            style.border_top,
+            style.border_bottom,
+        ));
 
+        let icon_pos = rect.left_center() + egui::vec2(PAD_X, 0.0);
         painter.text(
-            rect.left_center() + egui::vec2(BUTTON_TEXT_PAD, 0.0),
+            icon_pos,
+            egui::Align2::LEFT_CENTER,
+            icons::glyph(icon),
+            icon_font,
+            style.text,
+        );
+        painter.text(
+            icon_pos + egui::vec2(ICON_SIZE + ICON_GAP, 0.0),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(BUTTON_SIZE),
+            label_font,
             style.text,
         );
         if count > 0 {
             painter.text(
-                rect.right_center() - egui::vec2(BUTTON_TEXT_PAD, 0.0),
+                rect.right_center() - egui::vec2(PAD_X, 0.0),
                 egui::Align2::RIGHT_CENTER,
                 count.to_string(),
                 egui::FontId::proportional(COUNT_SIZE),
@@ -190,7 +286,7 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> b
         if response.has_focus() {
             painter.rect_stroke(
                 rect,
-                0.0,
+                CORNER_RADIUS,
                 egui::Stroke::new(1.5, style.text),
                 egui::StrokeKind::Inside,
             );
@@ -200,9 +296,13 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, count: usize) -> b
     response.clicked()
 }
 
-/// A small section title shown above a separator.
-fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).strong().size(TITLE_SIZE));
+/// A small section title with an icon, shown above a separator.
+fn section_title(ui: &mut egui::Ui, icon: Icon, text: &str) {
+    ui.label(
+        egui::RichText::new(icons::with_text(icon, text))
+            .strong()
+            .size(TITLE_SIZE),
+    );
     ui.separator();
 }
 
@@ -224,6 +324,7 @@ pub fn show_nav(
             if nav_button(
                 ui,
                 *current_view == View::Browse,
+                icons::view_icon(View::Browse),
                 t(lang, Text::Browse),
                 count,
             ) {
@@ -233,7 +334,7 @@ pub fn show_nav(
             ui.add_space(16.0);
 
             // Categories
-            section_title(ui, t(lang, Text::Categories));
+            section_title(ui, Icon::Layers, t(lang, Text::Categories));
             ui.add_space(4.0);
 
             for view in [
@@ -249,6 +350,7 @@ pub fn show_nav(
                 if nav_button(
                     ui,
                     *current_view == view,
+                    icons::view_icon(view),
                     i18n::view_label(lang, view),
                     count,
                 ) {
@@ -259,12 +361,13 @@ pub fn show_nav(
             ui.add_space(16.0);
 
             // Preferences
-            section_title(ui, t(lang, Text::Preferences));
+            section_title(ui, Icon::SlidersHorizontal, t(lang, Text::Preferences));
             ui.add_space(4.0);
 
             if nav_button(
                 ui,
                 *current_view == View::Settings,
+                icons::view_icon(View::Settings),
                 t(lang, Text::Settings),
                 0,
             ) {
@@ -288,65 +391,174 @@ pub fn show_nav(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::Status;
+    use crate::models::{Status, Theme};
+    use eframe::egui::epaint::{ColorMode, Mesh};
+    use std::sync::Arc;
 
     fn entry(media_type: MediaType) -> MediaEntry {
         MediaEntry::new("x", media_type, Status::Planned)
     }
 
-    use eframe::egui::epaint::Mesh;
-    use std::sync::Arc;
+    /// A context that has the Lucide font, like the running app.
+    fn test_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        ctx
+    }
 
-    use crate::models::Theme;
+    /// Everything the navigation bar drew in one frame.
+    #[derive(Default)]
+    struct Drawn {
+        /// Background gradients, one per button.
+        fills: Vec<Arc<Mesh>>,
+        /// Borders, one per button.
+        borders: Vec<PathShape>,
+        /// Texts: (position of the galley, text, size of the galley).
+        texts: Vec<(egui::Pos2, String, egui::Vec2)>,
+    }
 
-    /// Runs one frame of the navigation bar and returns what it drew.
-    fn draw_nav(ctx: &egui::Context, view: View) -> Vec<Arc<Mesh>> {
+    fn collect(shape: &egui::Shape, out: &mut Drawn) {
+        match shape {
+            egui::Shape::Mesh(mesh) => out.fills.push(mesh.clone()),
+            egui::Shape::Path(path) => out.borders.push(path.clone()),
+            egui::Shape::Text(text) => {
+                out.texts
+                    .push((text.pos, text.galley.text().to_string(), text.galley.size()))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    /// Runs frames of the navigation bar and returns what the last one drew.
+    fn draw_nav(ctx: &egui::Context, view: View, entries: &[MediaEntry]) -> Drawn {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
         let mut view = view;
-        let mut output = ctx.run_ui(input, |ui| {
-            show_nav(ui, &mut view, &[], Language::English);
-        });
-        output.textures_delta.clear();
-
-        fn collect(shape: &egui::Shape, out: &mut Vec<Arc<Mesh>>) {
-            match shape {
-                egui::Shape::Mesh(mesh) => out.push(mesh.clone()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
-                _ => {}
+        let mut drawn = Drawn::default();
+        // The first frame lays out with the freshly loaded fonts; draw twice so
+        // the second is the settled one.
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show_nav(ui, &mut view, entries, Language::English);
+            });
+            output.textures_delta.clear();
+            drawn = Drawn::default();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut drawn);
             }
         }
-        let mut meshes = Vec::new();
-        for clipped in &output.shapes {
-            collect(&clipped.shape, &mut meshes);
-        }
-        meshes
+        drawn
     }
 
-    /// Color of the top-left (`left`) or top-right vertex of a gradient mesh.
-    fn left_color(mesh: &Mesh) -> egui::Color32 {
-        mesh.vertices[0].color
-    }
-    fn right_color(mesh: &Mesh) -> egui::Color32 {
-        mesh.vertices[1].color
-    }
     fn brightness(color: egui::Color32) -> u32 {
         color.r() as u32 + color.g() as u32 + color.b() as u32
     }
 
+    fn border_color_at(border: &PathShape, y: f32) -> egui::Color32 {
+        let bounds = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(10.0, 10.0));
+        match &border.stroke.color {
+            ColorMode::UV(callback) => callback(bounds, egui::pos2(5.0, y * 10.0)),
+            ColorMode::Solid(color) => *color,
+        }
+    }
+
+    fn color(rgb: [u8; 3]) -> egui::Color32 {
+        egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+    }
+
     #[test]
-    fn gradient_mesh_fades_left_to_right_without_sampling_the_font_texture() {
+    fn horizontal_padding_is_double_the_vertical_padding() {
+        assert_eq!(PAD_X, 2.0 * PAD_Y);
+        // The button is its content plus the padding above and below.
+        assert_eq!(button_height(20.0), 20.0 + 2.0 * PAD_Y);
+    }
+
+    #[test]
+    fn drawn_buttons_have_the_requested_padding() {
+        let ctx = test_context();
+        // One anime entry: Browse and Anime both show a count.
+        let entries = vec![entry(MediaType::Anime)];
+        let drawn = draw_nav(&ctx, View::Browse, &entries);
+
+        // The first fill is the Browse button.
+        let button = drawn.fills[0].calc_bounds();
+        let find = |text: &str| {
+            drawn
+                .texts
+                .iter()
+                .find(|(_, t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text:?} was not drawn"))
+        };
+        let (label_pos, _, label_size) = find("Browse");
+        let (icon_pos, _, icon_size) = find(&icons::glyph(Icon::LayoutGrid).to_string());
+        let (count_pos, _, count_size) = find("1");
+
+        // Left: the icon starts one horizontal padding from the edge.
+        assert!((icon_pos.x - button.left() - PAD_X).abs() < 0.01);
+        // Right: the count ends one horizontal padding from the edge.
+        assert!((button.right() - (count_pos.x + count_size.x) - PAD_X).abs() < 0.5);
+        // The label follows the icon.
+        assert!(label_pos.x > icon_pos.x + icon_size.x - 0.01);
+
+        // Top and bottom: the tallest content is one vertical padding away
+        // from the top and bottom edge, which is half the horizontal padding.
+        let content = label_size.y.max(icon_size.y);
+        let vertical = (button.height() - content) / 2.0;
+        assert!(
+            // Galleys are sized to whole pixels, so allow a fraction of a pixel.
+            (vertical - PAD_Y).abs() < 0.5,
+            "vertical padding {vertical}"
+        );
+        assert!((PAD_X - 2.0 * vertical).abs() < 1.0);
+    }
+
+    #[test]
+    fn rounded_outline_cuts_the_corners_and_stays_inside() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 30.0));
+        let points = rounded_outline(rect, 8.0, CORNER_SEGMENTS);
+        assert_eq!(points.len(), 4 * (CORNER_SEGMENTS + 1));
+
+        for corner in [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ] {
+            assert!(
+                points.iter().all(|p| p.distance(corner) > 2.0),
+                "the corner {corner:?} must be rounded off"
+            );
+        }
+        // Points on the straight edges and everything within the rectangle.
+        let bounds = egui::Rect::from_points(&points);
+        assert!((bounds.left() - rect.left()).abs() < 0.001);
+        assert!((bounds.right() - rect.right()).abs() < 0.001);
+        assert!((bounds.top() - rect.top()).abs() < 0.001);
+        assert!((bounds.bottom() - rect.bottom()).abs() < 0.001);
+    }
+
+    #[test]
+    fn rounded_outline_limits_the_radius_to_half_the_height() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 10.0));
+        let points = rounded_outline(rect, 50.0, CORNER_SEGMENTS);
+        let bounds = egui::Rect::from_points(&points);
+        assert!(rect.contains_rect(bounds.shrink(0.001)));
+    }
+
+    #[test]
+    fn gradient_mesh_fades_from_top_to_bottom_without_sampling_the_font_texture() {
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 30.0));
         let red = egui::Color32::from_rgb(200, 0, 0);
         let blue = egui::Color32::from_rgb(0, 0, 200);
-        let mesh = gradient_mesh(rect, red, blue);
+        let mesh = rounded_gradient_mesh(rect, CORNER_RADIUS, red, blue);
 
-        assert_eq!(mesh.vertices.len(), 4);
-        assert_eq!(mesh.indices.len(), 6);
-        assert_eq!(mesh.calc_bounds(), rect);
+        assert_eq!(mesh.indices.len() % 3, 0);
+        assert!(mesh.calc_bounds().min.distance(rect.min) < 0.001);
+        assert!(mesh.calc_bounds().max.distance(rect.max) < 0.001);
         for vertex in &mesh.vertices {
             assert_eq!(
                 vertex.uv,
@@ -354,82 +566,172 @@ mod tests {
                 "every vertex must use the white texel, or the font atlas tints the gradient"
             );
         }
-        // Left side is the start color, right side the end color.
-        assert_eq!(left_color(&mesh), red);
-        assert_eq!(right_color(&mesh), blue);
-        assert_eq!(mesh.vertices[2].color, blue);
-        assert_eq!(mesh.vertices[3].color, red);
+
+        // Start color at the top edge, end color at the bottom edge...
+        for vertex in &mesh.vertices {
+            if (vertex.pos.y - rect.top()).abs() < 0.001 {
+                assert_eq!(vertex.color, red);
+            }
+            if (vertex.pos.y - rect.bottom()).abs() < 0.001 {
+                assert_eq!(vertex.color, blue);
+            }
+        }
+        // ...and the color only depends on the height: the gradient is vertical.
+        for a in &mesh.vertices {
+            for b in &mesh.vertices {
+                if (a.pos.y - b.pos.y).abs() < 0.001 {
+                    assert_eq!(a.color, b.color, "same height, same color");
+                }
+            }
+        }
+        // Lower vertices are further along the fade.
+        let upper = mesh
+            .vertices
+            .iter()
+            .find(|v| v.pos.y < rect.top() + 3.0)
+            .unwrap();
+        let lower = mesh
+            .vertices
+            .iter()
+            .find(|v| v.pos.y > rect.bottom() - 3.0)
+            .unwrap();
+        assert!(upper.color.r() > lower.color.r());
+        assert!(upper.color.b() < lower.color.b());
     }
 
     #[test]
-    fn every_nav_button_has_a_gradient_and_a_lighter_top_line() {
-        let ctx = egui::Context::default();
-        let meshes = draw_nav(&ctx, View::Browse);
+    fn gradient_mesh_triangles_cover_the_whole_shape() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 30.0));
+        let mesh =
+            rounded_gradient_mesh(rect, CORNER_RADIUS, egui::Color32::RED, egui::Color32::BLUE);
 
-        // Browse + 7 categories + Settings = 9 buttons, each with a gradient
-        // and a top line.
-        let (lines, buttons): (Vec<_>, Vec<_>) = meshes
-            .iter()
-            .partition(|m| (m.calc_bounds().height() - TOP_BORDER).abs() < 0.01);
-        assert_eq!(buttons.len(), 9, "one gradient per button");
-        assert_eq!(lines.len(), 9, "one top line per button");
+        let area: f32 = mesh
+            .indices
+            .chunks(3)
+            .map(|tri| {
+                let a = mesh.vertices[tri[0] as usize].pos;
+                let b = mesh.vertices[tri[1] as usize].pos;
+                let c = mesh.vertices[tri[2] as usize].pos;
+                ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
+            })
+            .sum();
+        // A rectangle with four rounded corners of radius r has an area of
+        // w*h - (4 - pi) * r^2; the polygon is slightly smaller than the exact curve.
+        let exact = 100.0 * 30.0 - (4.0 - PI) * CORNER_RADIUS * CORNER_RADIUS;
+        assert!(
+            area <= exact + 0.01 && area > exact - 3.0,
+            "area {area} vs {exact}"
+        );
+    }
 
-        for button in &buttons {
-            let bounds = button.calc_bounds();
-            assert!((bounds.height() - NAV_BUTTON_HEIGHT).abs() < 0.01);
-            assert_ne!(
-                left_color(button),
-                right_color(button),
-                "must be a gradient"
-            );
+    #[test]
+    fn every_nav_button_has_a_rounded_gradient_and_a_lighter_border() {
+        let ctx = test_context();
+        let drawn = draw_nav(&ctx, View::Browse, &[]);
 
-            // The line sits on the top edge only and spans the button.
-            let line = lines
+        // Browse + 7 categories + Settings = 9 buttons.
+        assert_eq!(drawn.fills.len(), 9, "one gradient per button");
+        assert_eq!(drawn.borders.len(), 9, "one border per button");
+
+        for (fill, border) in drawn.fills.iter().zip(&drawn.borders) {
+            let bounds = fill.calc_bounds();
+            // The corners are cut off: no vertex sits in a corner of the button.
+            for corner in [
+                bounds.left_top(),
+                bounds.right_top(),
+                bounds.right_bottom(),
+                bounds.left_bottom(),
+            ] {
+                assert!(fill.vertices.iter().all(|v| v.pos.distance(corner) > 2.0));
+            }
+
+            // The gradient runs from the top to the bottom.
+            let top = fill
+                .vertices
                 .iter()
-                .find(|l| (l.calc_bounds().top() - bounds.top()).abs() < 0.01)
-                .expect("each button has a line on its top edge");
-            let line_bounds = line.calc_bounds();
-            assert_eq!(line_bounds.left(), bounds.left());
-            assert_eq!(line_bounds.right(), bounds.right());
-            assert!(line_bounds.bottom() < bounds.center().y, "top edge only");
+                .find(|v| v.pos.y == bounds.top())
+                .unwrap()
+                .color;
+            let bottom = fill
+                .vertices
+                .iter()
+                .find(|v| v.pos.y == bounds.bottom())
+                .unwrap()
+                .color;
+            assert_ne!(top, bottom, "must be a gradient");
 
-            // ...and is lighter than the button.
-            assert!(brightness(left_color(line)) > brightness(left_color(button)));
-            assert!(brightness(right_color(line)) > brightness(right_color(button)));
+            // The border is closed, follows the button and is lighter than it.
+            assert!(border.closed);
+            let outline = egui::Rect::from_points(&border.points);
+            assert!(
+                bounds.contains_rect(outline.shrink(0.01)),
+                "border inside button"
+            );
+            assert!((outline.width() - (bounds.width() - BORDER_WIDTH)).abs() < 0.01);
+            assert!(brightness(border_color_at(border, 0.0)) > brightness(top));
+            assert!(brightness(border_color_at(border, 1.0)) > brightness(bottom));
         }
     }
 
     #[test]
-    fn selected_button_shows_the_full_accent_gradient_of_the_theme() {
-        let ctx = egui::Context::default();
+    fn selected_button_shows_the_full_accent_gradient_from_top_to_bottom() {
+        let ctx = test_context();
         theme::apply(&ctx, Some(Theme::midnight()));
-        let meshes = draw_nav(&ctx, View::Browse);
+        let drawn = draw_nav(&ctx, View::Browse, &[]);
         let theme = Theme::midnight();
 
         // The first gradient drawn is the Browse button, which is selected.
-        let browse = &meshes[0];
+        let browse = &drawn.fills[0];
+        let bounds = browse.calc_bounds();
+        let at = |y: f32| {
+            browse
+                .vertices
+                .iter()
+                .find(|v| v.pos.y == y)
+                .map(|v| v.color)
+                .unwrap()
+        };
+        assert_eq!(at(bounds.top()), color(theme.accent));
         assert_eq!(
-            left_color(browse),
-            egui::Color32::from_rgb(theme.accent[0], theme.accent[1], theme.accent[2])
-        );
-        assert_eq!(
-            right_color(browse),
-            egui::Color32::from_rgb(
-                theme.accent_end[0],
-                theme.accent_end[1],
-                theme.accent_end[2]
-            ),
-            "the end of the gradient is the theme's end color"
+            at(bounds.bottom()),
+            color(theme.accent_end),
+            "the bottom of the gradient is the theme's end color"
         );
 
         // Unselected buttons only show a faint version of it.
-        let movies = meshes
+        let movies = &drawn.fills[1];
+        let movies_top = movies
+            .vertices
             .iter()
-            .filter(|m| (m.calc_bounds().height() - NAV_BUTTON_HEIGHT).abs() < 0.01)
-            .nth(1)
-            .unwrap();
-        assert_ne!(left_color(movies), left_color(browse));
-        assert!(brightness(left_color(movies)) < brightness(left_color(browse)));
+            .find(|v| v.pos.y == movies.calc_bounds().top())
+            .unwrap()
+            .color;
+        assert_ne!(movies_top, color(theme.accent));
+        assert!(brightness(movies_top) < brightness(color(theme.accent)));
+    }
+
+    #[test]
+    fn every_button_shows_its_icon() {
+        let ctx = test_context();
+        let drawn = draw_nav(&ctx, View::Browse, &[]);
+
+        for view in [
+            View::Browse,
+            View::Movies,
+            View::Tv,
+            View::Anime,
+            View::Manga,
+            View::VideoGames,
+            View::Books,
+            View::Comics,
+            View::Settings,
+        ] {
+            let glyph = icons::glyph(icons::view_icon(view)).to_string();
+            assert!(
+                drawn.texts.iter().any(|(_, text, _)| *text == glyph),
+                "no icon drawn for a page"
+            );
+        }
     }
 
     #[test]

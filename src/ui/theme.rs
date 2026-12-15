@@ -45,7 +45,7 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
 
 /// Id used to store the accent gradient end color on the egui context.
 pub fn accent_end_id() -> egui::Id {
-    egui::Id::unique(concat!("media_tracker_accent_end"))
+    egui::Id::unique("media_tracker_accent_end")
 }
 
 /// Makes `ctx` use `theme`, or follow the system light/dark setting for `None`.
@@ -121,10 +121,7 @@ mod tests {
             ctx.global_style().visuals.panel_fill,
             Color32::from_rgb(22, 27, 45)
         );
-        assert_eq!(
-            accent_end(&ctx),
-            Some(Color32::from_rgb(200, 140, 255))
-        );
+        assert_eq!(accent_end(&ctx), Some(Color32::from_rgb(200, 140, 255)));
 
         apply(&ctx, Some(Theme::light()));
         assert_eq!(ctx.theme(), egui::Theme::Light);
@@ -132,10 +129,7 @@ mod tests {
             ctx.global_style().visuals.panel_fill,
             Color32::from_rgb(248, 248, 248)
         );
-        assert_eq!(
-            accent_end(&ctx),
-            Some(Color32::from_rgb(120, 80, 220))
-        );
+        assert_eq!(accent_end(&ctx), Some(Color32::from_rgb(120, 80, 220)));
 
         apply(&ctx, None);
         assert_eq!(accent_end(&ctx), None);

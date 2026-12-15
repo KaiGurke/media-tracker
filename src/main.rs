@@ -20,6 +20,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Media Tracker",
         options,
-        Box::new(|_cc| Ok(Box::new(MediaTrackerApp::new()))),
+        Box::new(|cc| {
+            ui::icons::install(&cc.egui_ctx);
+            Ok(Box::new(MediaTrackerApp::new()))
+        }),
     )
 }

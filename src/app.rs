@@ -4,10 +4,11 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, Color32, Order, Sense};
 
-use crate::i18n::{self, ProgressKind, Text, t};
+use crate::i18n::{self, t, ProgressKind, Text};
 use crate::models::{
     ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, View,
 };
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use crate::{storage, ui};
 
@@ -60,9 +61,7 @@ fn extract_meta_content(html: &str, property: &str) -> Option<String> {
     let lower = html.to_lowercase();
     let needle = format!("property=\"{property}\"");
     let needle2 = format!("name=\"{property}\"");
-    let idx = lower
-        .find(&needle)
-        .or_else(|| lower.find(&needle2))?;
+    let idx = lower.find(&needle).or_else(|| lower.find(&needle2))?;
     // Search a window around the match for content="…"
     let window_start = idx.saturating_sub(80);
     let window_end = (idx + 200).min(html.len());
@@ -201,7 +200,7 @@ fn search_row(
     add_tooltip: &str,
 ) -> (egui::Response, egui::Response) {
     ui.horizontal(|ui| {
-        ui.label("🔍");
+        ui.label(icons::rich(Icon::Search, 16.0).weak());
         let width =
             (ui.available_width() - ADD_BUTTON_WIDTH - ui.spacing().item_spacing.x).max(60.0);
         let search = ui.add(
@@ -214,7 +213,7 @@ fn search_row(
         let add = ui
             .add_sized(
                 [ADD_BUTTON_WIDTH, SEARCH_ROW_HEIGHT],
-                egui::Button::new("+"),
+                egui::Button::new(icons::rich(Icon::Plus, 16.0)),
             )
             .on_hover_text(add_tooltip);
         (search, add)
@@ -300,7 +299,7 @@ fn show_layout_editor(
     kind: ProgressKind,
     layout: &mut Vec<u32>,
 ) {
-    ui.label(i18n::layout_heading(lang, kind));
+    icons::label(ui, Icon::Layers, i18n::layout_heading(lang, kind));
     let mut units = layout.len() as u32;
     if ui
         .add(egui::DragValue::new(&mut units).range(0..=MAX_UNITS))
@@ -415,7 +414,10 @@ impl eframe::App for MediaTrackerApp {
                     ui.add_space(8.0);
                 }
 
-                ui.heading(i18n::view_label(lang, self.current_view));
+                ui.heading(icons::with_text(
+                    icons::view_icon(self.current_view),
+                    i18n::view_label(lang, self.current_view),
+                ));
                 ui.add_space(8.0);
                 match self.current_view {
                     View::Settings => self.show_settings_page(ui),
@@ -504,8 +506,11 @@ impl MediaTrackerApp {
 
         if let Some(warning) = &self.load_warning {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(Color32::YELLOW, format!("⚠ {warning}"));
-                if ui.small_button(t(lang, Text::Dismiss)).clicked() {
+                ui.colored_label(
+                    Color32::YELLOW,
+                    icons::with_text(Icon::TriangleAlert, warning),
+                );
+                if icons::small_button(ui, Icon::X, t(lang, Text::Dismiss)).clicked() {
                     dismiss_warning = true;
                 }
             });
@@ -513,15 +518,21 @@ impl MediaTrackerApp {
         }
         if let Some(error) = &self.open_error {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(Color32::LIGHT_RED, format!("⚠ {error}"));
-                if ui.small_button(t(lang, Text::Dismiss)).clicked() {
+                ui.colored_label(
+                    Color32::LIGHT_RED,
+                    icons::with_text(Icon::TriangleAlert, error),
+                );
+                if icons::small_button(ui, Icon::X, t(lang, Text::Dismiss)).clicked() {
                     dismiss_open_error = true;
                 }
             });
             ui.add_space(6.0);
         }
         if let Some(error) = &self.save_error {
-            ui.colored_label(Color32::LIGHT_RED, format!("⚠ {error}"));
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                icons::with_text(Icon::TriangleAlert, error),
+            );
             ui.add_space(6.0);
         }
 
@@ -688,7 +699,7 @@ impl MediaTrackerApp {
     /// to add it; click a tag chip to remove it.
     fn show_tag_editor(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.language;
-        ui.label(t(lang, Text::Tags));
+        icons::label(ui, Icon::Tag, t(lang, Text::Tags));
 
         let response = ui.add(
             egui::TextEdit::singleline(&mut self.form_tag_input)
@@ -711,7 +722,7 @@ impl MediaTrackerApp {
             ui.horizontal_wrapped(|ui| {
                 for (index, tag) in self.form_tags.iter().enumerate() {
                     if ui
-                        .small_button(format!("{tag} ×"))
+                        .small_button(format!("{tag}  {}", icons::glyph(Icon::X)))
                         .on_hover_text(t(lang, Text::RemoveTag))
                         .clicked()
                     {
@@ -729,14 +740,19 @@ impl MediaTrackerApp {
     /// "Fetch title" (or leaving the field) pulls the page title into the form.
     fn show_game_url_editor(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.language;
-        ui.label(t(lang, Text::GameUrl));
+        icons::label(ui, Icon::Link, t(lang, Text::GameUrl));
         ui.horizontal(|ui| {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.form_game_url)
                     .desired_width(230.0)
                     .hint_text(t(lang, Text::GameUrlHint)),
             );
-            let fetch_clicked = ui.button(t(lang, Text::FetchTitle)).clicked();
+            let fetch_clicked = ui
+                .add(icons::button(
+                    Icon::CloudDownload,
+                    t(lang, Text::FetchTitle),
+                ))
+                .clicked();
             let should_fetch = fetch_clicked
                 || (response.lost_focus()
                     && !self.form_game_url.trim().is_empty()
@@ -757,7 +773,10 @@ impl MediaTrackerApp {
             }
         });
         if let Some(err) = &self.form_fetch_error {
-            ui.colored_label(Color32::LIGHT_RED, err);
+            ui.colored_label(
+                Color32::LIGHT_RED,
+                icons::with_text(Icon::TriangleAlert, err),
+            );
         }
     }
 
@@ -765,19 +784,26 @@ impl MediaTrackerApp {
     /// from the settings, and a button to remove the link.
     fn show_file_editor(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.language;
-        ui.label(t(lang, Text::File));
+        icons::label(ui, Icon::File, t(lang, Text::File));
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.form_file)
                     .desired_width(230.0)
                     .hint_text(t(lang, Text::FileHint)),
             );
-            if ui.button(t(lang, Text::ChooseFile)).clicked() {
+            if ui
+                .add(icons::button(Icon::FolderOpen, t(lang, Text::ChooseFile)))
+                .clicked()
+            {
                 if let Some(file) = self.choose_file() {
                     self.form_file = file;
                 }
             }
-            if !self.form_file.is_empty() && ui.button(t(lang, Text::ClearFile)).clicked() {
+            if !self.form_file.is_empty()
+                && ui
+                    .add(icons::button(Icon::X, t(lang, Text::ClearFile)))
+                    .clicked()
+            {
                 self.form_file.clear();
             }
         });
@@ -821,7 +847,7 @@ impl MediaTrackerApp {
                 ui.add_space(4.0);
 
                 // Title
-                ui.label(t(lang, Text::Title));
+                icons::label(ui, Icon::Type, t(lang, Text::Title));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.form_title)
                         .desired_width(f32::INFINITY)
@@ -830,12 +856,15 @@ impl MediaTrackerApp {
                 ui.add_space(8.0);
 
                 // Status dropdown (labels depend on category: Playing / Reading / Watching)
-                ui.label(t(lang, Text::Status));
+                icons::label(
+                    ui,
+                    icons::status_icon(self.form_status),
+                    t(lang, Text::Status),
+                );
                 egui::ComboBox::from_id_salt("form_status")
-                    .selected_text(i18n::status_name(
-                        lang,
-                        self.form_status,
-                        self.form_category,
+                    .selected_text(icons::with_text(
+                        icons::status_icon(self.form_status),
+                        i18n::status_name(lang, self.form_status, self.form_category),
                     ))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
@@ -843,23 +872,36 @@ impl MediaTrackerApp {
                             ui.selectable_value(
                                 &mut self.form_status,
                                 status,
-                                i18n::status_name(lang, status, self.form_category),
+                                icons::with_text(
+                                    icons::status_icon(status),
+                                    i18n::status_name(lang, status, self.form_category),
+                                ),
                             );
                         }
                     });
                 ui.add_space(8.0);
 
                 // Category dropdown
-                ui.label(t(lang, Text::Category));
+                icons::label(
+                    ui,
+                    icons::media_type_icon(self.form_category),
+                    t(lang, Text::Category),
+                );
                 egui::ComboBox::from_id_salt("form_category")
-                    .selected_text(i18n::media_type_name(lang, self.form_category))
+                    .selected_text(icons::with_text(
+                        icons::media_type_icon(self.form_category),
+                        i18n::media_type_name(lang, self.form_category),
+                    ))
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for media_type in MediaType::all() {
                             ui.selectable_value(
                                 &mut self.form_category,
                                 media_type,
-                                i18n::media_type_name(lang, media_type),
+                                icons::with_text(
+                                    icons::media_type_icon(media_type),
+                                    i18n::media_type_name(lang, media_type),
+                                ),
                             );
                         }
                     });
@@ -885,7 +927,7 @@ impl MediaTrackerApp {
 
                 // Rating (only once the entry is completed)
                 if self.form_status == Status::Completed {
-                    ui.label(t(lang, Text::Rating));
+                    icons::label(ui, Icon::Star, t(lang, Text::Rating));
                     ui.add(egui::Slider::new(&mut self.form_rating, 0..=10));
                     ui.add_space(8.0);
                 }
@@ -895,8 +937,11 @@ impl MediaTrackerApp {
                 ui.add_space(8.0);
 
                 // NSFW
-                ui.toggle_value(&mut self.form_nsfw, t(lang, Text::Nsfw))
-                    .on_hover_text(t(lang, Text::NsfwTooltip));
+                ui.toggle_value(
+                    &mut self.form_nsfw,
+                    icons::with_text(Icon::EyeOff, t(lang, Text::Nsfw)),
+                )
+                .on_hover_text(t(lang, Text::NsfwTooltip));
                 ui.add_space(8.0);
 
                 // Linked file
@@ -904,7 +949,7 @@ impl MediaTrackerApp {
                 ui.add_space(8.0);
 
                 // Notes
-                ui.label(t(lang, Text::Notes));
+                icons::label(ui, Icon::StickyNote, t(lang, Text::Notes));
                 ui.add(
                     egui::TextEdit::multiline(&mut self.form_notes)
                         .desired_width(f32::INFINITY)
@@ -916,20 +961,20 @@ impl MediaTrackerApp {
                 // Add/Save and Cancel centered in the panel
                 ui.vertical_centered(|ui| {
                     ui.horizontal(|ui| {
-                        let add_label = if is_edit {
-                            t(lang, Text::Save)
+                        let (add_icon, add_label) = if is_edit {
+                            (Icon::Save, t(lang, Text::Save))
                         } else {
-                            t(lang, Text::Add)
+                            (Icon::Plus, t(lang, Text::Add))
                         };
                         if ui
-                            .add_sized([100.0, 28.0], egui::Button::new(add_label))
+                            .add_sized([100.0, 28.0], icons::button(add_icon, add_label))
                             .clicked()
                         {
                             self.submit_dialog();
                         }
                         ui.add_space(12.0);
                         if ui
-                            .add_sized([100.0, 28.0], egui::Button::new(t(lang, Text::Cancel)))
+                            .add_sized([100.0, 28.0], icons::button(Icon::X, t(lang, Text::Cancel)))
                             .clicked()
                         {
                             self.close_dialog();
@@ -950,7 +995,7 @@ impl MediaTrackerApp {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| filter_type.map_or(true, |t| e.media_type == t))
+            .filter(|(_, e)| filter_type.is_none_or(|t| e.media_type == t))
             .filter(|(_, e)| {
                 query.is_empty()
                     || e.title.to_lowercase().contains(&query)
@@ -976,7 +1021,12 @@ impl MediaTrackerApp {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             if indices.is_empty() {
-                ui.weak(t(lang, Text::NoMedia));
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(icons::rich(Icon::Inbox, 40.0).weak());
+                    ui.add_space(6.0);
+                    ui.weak(t(lang, Text::NoMedia));
+                });
                 return;
             }
 
@@ -986,6 +1036,10 @@ impl MediaTrackerApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
+                                ui.label(
+                                    icons::rich(icons::media_type_icon(entry.media_type), 16.0)
+                                        .weak(),
+                                );
                                 ui.strong(&entry.title);
                                 ui.label(format!(
                                     "[{}]",
@@ -993,21 +1047,28 @@ impl MediaTrackerApp {
                                 ));
                                 if entry.nsfw {
                                     ui.label(
-                                        egui::RichText::new(t(lang, Text::Nsfw))
-                                            .small()
-                                            .strong()
-                                            .color(Color32::LIGHT_RED),
+                                        egui::RichText::new(icons::with_text(
+                                            Icon::EyeOff,
+                                            t(lang, Text::Nsfw),
+                                        ))
+                                        .small()
+                                        .strong()
+                                        .color(Color32::LIGHT_RED),
                                     );
                                 }
                             });
                             ui.horizontal(|ui| {
-                                ui.label(i18n::status_name(
-                                    lang,
-                                    entry.status,
-                                    entry.media_type,
+                                ui.label(icons::with_text(
+                                    icons::status_icon(entry.status),
+                                    i18n::status_name(lang, entry.status, entry.media_type),
                                 ));
                                 if entry.status == Status::Completed && entry.rating > 0 {
-                                    ui.label(format!("· ★ {}", entry.rating));
+                                    ui.label("·");
+                                    ui.label(
+                                        icons::rich(Icon::Star, 14.0)
+                                            .color(Color32::from_rgb(240, 190, 60)),
+                                    );
+                                    ui.label(entry.rating.to_string());
                                 }
                             });
                             if entry.has_episode_tracking() {
@@ -1050,26 +1111,30 @@ impl MediaTrackerApp {
                             }
                             if !entry.tags.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
+                                    ui.weak(icons::rich(Icon::Tags, 13.0));
                                     for tag in &entry.tags {
                                         ui.weak(format!("#{tag}"));
                                     }
                                 });
                             }
                             if !entry.notes.is_empty() {
-                                ui.weak(&entry.notes);
+                                ui.weak(icons::with_text(Icon::StickyNote, &entry.notes));
                             }
                         });
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            if ui.small_button(t(lang, Text::Delete)).clicked() {
+                            if icons::small_button(ui, Icon::Trash2, t(lang, Text::Delete))
+                                .clicked()
+                            {
                                 to_delete = Some(index);
                             }
-                            if ui.small_button(t(lang, Text::Edit)).clicked() {
+                            if icons::small_button(ui, Icon::Pencil, t(lang, Text::Edit)).clicked()
+                            {
                                 to_edit = Some(index);
                             }
                             if let Some(file) = &entry.file {
                                 if ui
-                                    .small_button(format!("▶ {}", t(lang, Text::Open)))
+                                    .small_button(icons::with_text(Icon::Play, t(lang, Text::Open)))
                                     .on_hover_text(format!(
                                         "{}\n{file}",
                                         t(lang, Text::OpenTooltip)
@@ -1391,6 +1456,7 @@ mod tests {
     #[test]
     fn clicking_the_backdrop_does_not_cover_the_dialog() {
         let ctx = egui::Context::default();
+        icons::install(&ctx);
         let mut app = test_app("backdrop");
         app.open_add_dialog();
 
@@ -1452,6 +1518,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
         for lang in Language::all() {
             let ctx = egui::Context::default();
+            icons::install(&ctx);
             let mut app = test_app(&format!("render-{}", lang.native_name()));
             app.settings.language = lang;
             fill_form(&mut app, MediaType::Anime, Status::Watching);
@@ -1495,6 +1562,7 @@ mod tests {
     #[test]
     fn search_box_and_add_button_line_up() {
         let ctx = egui::Context::default();
+        icons::install(&ctx);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
         let mut query = String::new();
         let mut rects = None;

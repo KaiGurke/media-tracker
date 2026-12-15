@@ -2,12 +2,13 @@
 
 A small, fast, offline desktop app for keeping track of everything you watch, read and play — movies, TV shows, anime, manga, video games, books and comics — in one place.
 
-Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui/tree/master/crates/eframe). There is no account, no server and no network access: your list is a single JSON file on your own computer.
+Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui/tree/master/crates/eframe). There is no account and no server: your list is a single JSON file on your own computer. The only network request is the optional game-title lookup for a pasted Game URL.
 
 ## Features
 
 - **Seven categories:** Movies, TV, Anime, Manga, Video Games, Books and Comics, plus a **Browse** page that shows everything at once. The sidebar shows how many items each category holds.
-- **Status per entry:** Watching, Completed, Planned, On Hold or Dropped.
+- **Lucide icons:** the interface uses the [Lucide](https://lucide.dev) icon set for categories, statuses, buttons and settings. The sidebar has rounded buttons with a vertical accent gradient.
+- **Status per entry:** Watching (Playing for games, Reading for books, comics and manga), Completed, Planned, On Hold or Dropped.
 - **Ratings (0–10)** for completed entries.
 - **Season and episode tracking** for TV and Anime: define how many seasons a show has and how many episodes each season has, then update "Watched up to: Season X, Episode Y" straight from the list. A progress bar shows how many episodes you have watched in total.
 - **Volume and chapter tracking** for Manga, Books and Comics: define how many volumes there are and how many chapters each volume has, then update "Read up to: Volume X, Chapter Y" from the list, with the same total progress bar.
@@ -96,7 +97,7 @@ There are no prebuilt releases yet, so you build it from source. It is a single 
 
 ### Prerequisites
 
-- **Rust 1.95 or newer.** The project uses Rust edition 2024, and the egui/eframe 0.38 dependencies require 1.95. Install via [rustup](https://rustup.rs/), or run `rustup update` if you already have it:
+- **Rust 1.95 or newer.** The project uses Rust edition 2021, and the egui/eframe 0.38 dependencies require 1.95. Install via [rustup](https://rustup.rs/), or run `rustup update` if you already have it:
   ```sh
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
@@ -136,7 +137,7 @@ cargo install --path .
 
 ```
 media-tracker/
-├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open
+├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open, ureq, lucide-icons
 └── src/
     ├── main.rs         # entry point: creates the 900x600 window and starts the app
     ├── app.rs          # MediaTrackerApp: state, pages, add/edit dialog, list rendering
@@ -147,7 +148,8 @@ media-tracker/
     │   ├── settings.rs # Settings, Language, Theme and ThemePreset, media-folder path logic
     │   └── view.rs     # View enum: the pages in the sidebar
     └── ui/
-        ├── nav.rs      # left navigation panel with per-category counts
+        ├── icons.rs    # Lucide icon font setup, icon helpers, category/status icon mapping
+        ├── nav.rs      # left navigation panel: rounded gradient buttons, icons, per-category counts
         ├── settings.rs # the Settings page
         └── theme.rs    # turns a Theme into egui visuals
 ```
@@ -196,6 +198,10 @@ If you change the on-disk layout in a way older builds cannot read, bump `FORMAT
 3. Add its translated names to `media_type_name` and `view_label` in `src/i18n.rs`.
 4. Add it to the category list in `src/ui/nav.rs`.
 
+### Adding an icon
+
+Icons come from the [`lucide-icons`](https://crates.io/crates/lucide-icons) crate (an icon font). Use the helpers in `src/ui/icons.rs`, for example `icons::rich(Icon::Search, 16)` or `icons::with_text(Icon::Save, "Save")`. To change which icon a category or status uses, edit `media_type_icon` / `status_icon` there.
+
 ### Adding a language or a text
 
 - **New text:** add one line to the `texts!` table in `src/i18n.rs` with all three translations, then use `t(lang, Text::YourText)`.
@@ -204,6 +210,10 @@ If you change the on-disk layout in a way older builds cannot read, bump `FORMAT
 ## Contributing
 
 Issues and pull requests are welcome. Please run `cargo test` and `cargo clippy` before opening a pull request.
+
+## Acknowledgements
+
+Icons by [Lucide](https://lucide.dev), licensed under the ISC license.
 
 ## License
 
