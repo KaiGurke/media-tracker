@@ -15,7 +15,7 @@ Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://gi
 - **Volume and chapter tracking** for Manga, Books and Comics: define how many volumes there are and how many chapters each volume has, then update "Read up to: Volume X, Chapter Y" from the list, with the same total progress bar.
 - **Linked files:** attach a file (for example a video) to any entry and open it with your default app using the **Open** button. The file picker starts in the media folder you set in Settings.
 - **Three languages:** English, German (Deutsch) and Dutch (Nederlands), switchable at any time in Settings.
-- **Editable themes:** follow the system theme, pick a preset (Dark, Light, Midnight, Forest) or edit the colors yourself.
+- **Themes as JSON files:** follow the system theme, use Dark or Light, or pick a custom theme. Custom themes are small `.json` files in a themes folder (Midnight and Forest are included); **Settings → Theme** has a button that opens the folder. Writing your own takes a few lines, see [THEMES.md](THEMES.md).
 - **Tags:** free-form tags (type a tag and press Enter or a comma). Duplicates are ignored regardless of case.
 - **NSFW flag** to mark entries.
 - **Notes** for anything else you want to remember.
@@ -41,7 +41,7 @@ Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://gi
 ### Settings
 
 - **Language:** English, Deutsch or Nederlands. Applies immediately.
-- **Theme:** *System* follows your operating system's light/dark setting. *Dark*, *Light*, *Midnight* and *Forest* are built-in presets. Under the preset list you can change the base style (dark or light) and the panel, page background, text and accent colors. As soon as you change a color the theme becomes *Custom* and your colors are remembered. Picking a built-in preset replaces the colors in the editor with that preset's colors.
+- **Theme:** *System* follows your operating system's light/dark setting, *Dark* and *Light* are built in, and every `.json` file in the themes folder is listed as a custom theme (*Midnight* and *Forest* are included). The **Open themes folder** button next to the list opens that folder, and **Reload** (or switching back to the app) picks up new and edited files. To make your own, see [THEMES.md](THEMES.md).
 - **Media folder:** the folder where your local media files live (for example your videos). The file picker for entries starts here, and entries that link to a file inside it are stored relative to it.
 - The page also shows where your entries and settings files are stored.
 
@@ -57,7 +57,7 @@ All entries live in a single human-readable JSON file:
 
 (The exact path is also shown on the in-app **Settings** page. If the platform data directory cannot be determined, the app falls back to `entries.json` in the current directory.)
 
-Your settings (language, theme, media folder) are stored next to it in `settings.json`.
+Your settings (language, theme, media folder) are stored next to it in `settings.json`, and custom themes in the `themes` folder next to that (see [THEMES.md](THEMES.md)).
 
 To **back up** or **move** your list, copy those files.
 
@@ -139,15 +139,18 @@ cargo install --path .
 ```
 media-tracker/
 ├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open, ureq, lucide-icons
+├── THEMES.md           # how to write a custom theme
+├── assets/themes/      # the theme files copied into a new themes folder (midnight.json, forest.json)
 └── src/
     ├── main.rs         # entry point: creates the 900x600 window and starts the app
     ├── app.rs          # MediaTrackerApp: state, pages, add/edit dialog, list rendering
     ├── game_info.rs    # "Fetch data": title and genres from a store URL (store parsers + generic fallback)
     ├── i18n.rs         # all UI texts in English / German / Dutch
     ├── storage.rs      # JSON persistence (entries + settings): load, atomic save, corrupt-file handling
+    ├── themes.rs       # custom themes: the .json format, the themes folder, loading and error reporting
     ├── models/
     │   ├── media.rs    # MediaEntry, MediaType, Status, episode and chapter progress logic
-    │   ├── settings.rs # Settings, Language, Theme and ThemePreset, media-folder path logic
+    │   ├── settings.rs # Settings, Language, Theme and ThemeChoice, media-folder path logic
     │   └── view.rs     # View enum: the pages in the sidebar
     └── ui/
         ├── icons.rs    # Lucide icon font setup, icon helpers, category/status icon mapping
@@ -163,6 +166,7 @@ media-tracker/
 - `storage.rs` serializes entries and settings with `serde`/`serde_json`. Both files are written atomically.
 - `models/media.rs` holds the data types and the pure logic for episode and chapter counting and for clamping progress when seasons or volumes change. Episodes and chapters share the same helper functions.
 - `i18n.rs` holds every UI text. Each text is one line in the `texts!` table with its English, German and Dutch version, so a missing translation is a compile error. Names of categories, statuses and views, and texts with numbers in them, are small functions in the same file.
+- `themes.rs` reads the custom themes: one `.json` file each in the `themes` folder, with readable error messages for broken files. The app reads the folder on startup, when the Settings page opens, when the window regains focus and on **Reload**.
 - `ui/theme.rs` converts the active `Theme` into egui `Visuals` and applies it. It runs on startup and whenever the theme changes.
 - Linked files: `Settings::resolve_file` turns the stored path into a real one (relative paths live in the media folder); the **Open** button calls `open::that_detached` on it. File and folder pickers come from the `rfd` crate.
 
@@ -183,9 +187,9 @@ cargo build --release     # optimized build
 - storage: save/load round trip, missing file, corrupt-file backup, newer-format rejection, loading of version 1 files, and the same for `settings.json`;
 - episode and chapter math: totals, watched/read counts across seasons/volumes and progress clamping;
 - the add/edit dialog logic (ratings only for completed entries, seasons only for TV/Anime, volumes and chapters only for Manga/Books/Comics, progress kept when editing, linked files) and tag parsing;
-- settings logic: theme presets, resolving and storing file paths relative to the media folder;
+- settings logic: the theme choice and converting the theme of older settings files, resolving and storing file paths relative to the media folder;
 - translations (every text exists in every language) and a smoke test that renders every page and the dialog in all three languages;
-- theme application, sidebar counts and the modal-dialog backdrop layering.
+- theme files (format, mistakes, the themes folder and reloading), theme application, the Dark/Light accent matching the system theme, sidebar counts and the modal-dialog backdrop layering.
 
 Tests that touch the disk use temporary directories, never your real save files, and no test launches an external program.
 

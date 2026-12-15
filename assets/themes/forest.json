@@ -1,0 +1,10 @@
+{
+  "name": "Forest",
+  "description": "Dark green panels with a green-to-teal accent.",
+  "base": "dark",
+  "panel": "#1C2620",
+  "page": "#121A15",
+  "text": "#D0E0D2",
+  "accent": "#78C882",
+  "accent_end": "#50B4C8"
+}

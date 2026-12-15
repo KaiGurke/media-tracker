@@ -7,8 +7,10 @@ use eframe::egui::{self, Align2, Color32, Order, Sense};
 use crate::game_info::{self, GameInfo};
 use crate::i18n::{self, t, ProgressKind, Text};
 use crate::models::{
-    ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, View,
+    ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, Theme,
+    View,
 };
+use crate::themes::{self, ThemeLibrary};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use crate::{storage, ui};
@@ -65,6 +67,13 @@ pub struct MediaTrackerApp {
     settings_dirty: bool,
     /// The theme has to be (re-)applied to egui.
     theme_dirty: bool,
+    /// Custom themes from the themes folder.
+    themes: ThemeLibrary,
+    /// The window had the keyboard focus in the last frame. Coming back to it
+    /// re-reads the themes folder, so a theme edited in another app shows up.
+    window_focused: bool,
+    /// The themes folder was read since the Settings page was opened.
+    themes_checked_on_settings: bool,
     /// The user is typing in a settings text box.
     settings_text_focus: bool,
     /// Last failure to open an entry's file (dismissable).
@@ -251,10 +260,31 @@ impl MediaTrackerApp {
         let settings_path = storage::settings_path_for(&data_path);
         let loaded_settings = storage::load_settings(&settings_path);
 
-        let load_warning = match (loaded.warning, loaded_settings.warning) {
-            (Some(entries), Some(settings)) => Some(format!("{entries} {settings}")),
-            (entries, settings) => entries.or(settings),
-        };
+        let mut settings = loaded_settings.settings;
+
+        // Themes: create the folder on first start and convert the theme of an
+        // old settings file into the new form.
+        let themes_dir = themes::dir_for(&settings_path);
+        let mut theme_warnings = Vec::new();
+        if let Err(e) = themes::ensure_defaults(&themes_dir) {
+            theme_warnings.push(format!(
+                "Could not create the themes folder {}: {e}.",
+                themes_dir.display()
+            ));
+        }
+        let had_old_theme = settings.legacy_theme_preset.is_some();
+        if let Some((id, name, theme)) = settings.migrate_legacy_theme() {
+            if let Err(e) = themes::write_new(&themes_dir, &id, &name, &theme) {
+                theme_warnings.push(format!("Could not save your old custom theme: {e}."));
+                settings.theme = Default::default();
+            }
+        }
+
+        let load_warning = [loaded.warning, loaded_settings.warning]
+            .into_iter()
+            .flatten()
+            .chain(theme_warnings)
+            .reduce(|all, next| format!("{all} {next}"));
 
         Self {
             current_view: View::Browse,
@@ -264,11 +294,15 @@ impl MediaTrackerApp {
             saving_enabled: loaded.saving_enabled,
             load_warning,
             save_error: None,
-            settings: loaded_settings.settings,
+            settings,
             settings_path,
             settings_saving_enabled: loaded_settings.saving_enabled,
-            settings_dirty: false,
+            // Old theme fields are dropped from the file on the next save.
+            settings_dirty: had_old_theme,
             theme_dirty: true,
+            themes: ThemeLibrary::load(&themes_dir),
+            window_focused: true,
+            themes_checked_on_settings: false,
             settings_text_focus: false,
             open_error: None,
             dialog_open: false,
@@ -296,9 +330,19 @@ impl MediaTrackerApp {
 
 impl eframe::App for MediaTrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Coming back from another app: pick up edited or new theme files.
+        let focused = ui.ctx().input(|i| i.focused);
+        if focused && !self.window_focused {
+            self.reload_themes();
+        }
+        self.window_focused = focused;
+        if self.current_view != View::Settings {
+            self.themes_checked_on_settings = false;
+        }
+
         if self.theme_dirty {
             self.theme_dirty = false;
-            theme::apply(ui.ctx(), self.settings.active_theme());
+            theme::apply(ui.ctx(), self.active_theme());
         }
         let lang = self.settings.language;
 
@@ -306,7 +350,7 @@ impl eframe::App for MediaTrackerApp {
         ui::show_nav(ui, &mut self.current_view, &self.entries, lang);
 
         // Main content
-        let background = match self.settings.active_theme() {
+        let background = match self.active_theme() {
             Some(theme) => Color32::from_rgb(theme.page[0], theme.page[1], theme.page[2]),
             None => page_background(ui.visuals()),
         };
@@ -404,10 +448,40 @@ impl MediaTrackerApp {
         }
     }
 
+    /// The colors to draw with, or `None` to follow the system theme.
+    fn active_theme(&self) -> Option<Theme> {
+        self.settings.active_theme(&self.themes.themes)
+    }
+
+    /// Reads the themes folder again and re-applies the active theme if its
+    /// colors changed (or its file appeared or vanished).
+    fn reload_themes(&mut self) {
+        let before = self.active_theme();
+        self.themes = ThemeLibrary::load(&self.themes.dir);
+        if self.active_theme() != before {
+            self.theme_dirty = true;
+        }
+    }
+
     fn show_settings_page(&mut self, ui: &mut egui::Ui) {
-        let outcome =
-            ui::show_settings(ui, &mut self.settings, &self.data_path, &self.settings_path);
+        if !self.themes_checked_on_settings {
+            self.themes_checked_on_settings = true;
+            self.reload_themes();
+        }
+        let outcome = ui::show_settings(
+            ui,
+            &mut self.settings,
+            &self.themes,
+            &self.data_path,
+            &self.settings_path,
+        );
         self.settings_text_focus = outcome.editing_text;
+        if outcome.reload_themes {
+            self.reload_themes();
+        }
+        if let Some(error) = outcome.error {
+            self.open_error = Some(error);
+        }
         if outcome.changed {
             self.settings_dirty = true;
         }
@@ -1643,5 +1717,103 @@ mod tests {
             assert!(page.r() < panel.r() && page.g() < panel.g() && page.b() < panel.b());
             assert_eq!(page.a(), 255, "page background must stay opaque");
         }
+    }
+    /// The `entries.json` path in an empty folder of its own.
+    fn fresh_data_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "media-tracker-theme-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("entries.json")
+    }
+
+    #[test]
+    fn the_first_start_creates_the_themes_folder_with_the_shipped_themes() {
+        let path = fresh_data_path("first-start");
+        let app = MediaTrackerApp::with_data_path(path.clone());
+
+        let dir = path.with_file_name("themes");
+        assert_eq!(app.themes.dir, dir);
+        assert!(dir.join("midnight.json").is_file() && dir.join("forest.json").is_file());
+        let names: Vec<&str> = app.themes.themes.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Forest", "Midnight"]);
+        assert!(app.load_warning.is_none());
+        assert!(app.active_theme().is_none(), "System stays the default");
+    }
+
+    #[test]
+    fn an_old_settings_file_keeps_its_theme() {
+        let path = fresh_data_path("migrate");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            storage::settings_path_for(&path),
+            r#"{"language": "German", "theme_preset": "Custom", "custom_theme": {
+                "dark": true, "panel": [1,2,3], "page": [4,5,6], "text": [7,8,9],
+                "accent": [10,11,12], "accent_end": [13,14,15]
+            }}"#,
+        )
+        .unwrap();
+
+        let mut app = MediaTrackerApp::with_data_path(path.clone());
+        // The colors the user edited are now a theme file, and selected.
+        assert!(path.with_file_name("themes").join("custom.json").is_file());
+        assert_eq!(
+            app.settings.theme,
+            crate::models::ThemeChoice::File("custom".into())
+        );
+        assert_eq!(app.active_theme().unwrap().accent, [10, 11, 12]);
+        assert!(app.settings.language == Language::German);
+
+        // The old fields are dropped from the settings file when it is saved.
+        assert!(app.settings_dirty);
+        app.save_settings();
+        let saved = std::fs::read_to_string(storage::settings_path_for(&path)).unwrap();
+        assert!(!saved.contains("theme_preset") && !saved.contains("custom_theme"));
+        assert!(saved.contains("custom"));
+
+        // And the next start finds everything as it was.
+        let again = MediaTrackerApp::with_data_path(path);
+        assert_eq!(again.active_theme().unwrap().accent, [10, 11, 12]);
+        assert!(!again.settings_dirty);
+    }
+
+    #[test]
+    fn editing_the_active_theme_file_changes_the_theme_after_a_reload() {
+        let path = fresh_data_path("reload");
+        let mut app = MediaTrackerApp::with_data_path(path.clone());
+        let file = path.with_file_name("themes").join("forest.json");
+        app.settings.theme = crate::models::ThemeChoice::File("forest".into());
+        app.theme_dirty = false;
+        let before = app.active_theme().unwrap();
+
+        // Nothing changed on disk: nothing to re-apply.
+        app.reload_themes();
+        assert!(!app.theme_dirty);
+
+        // The user edits the accent in their text editor.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("#78C882", "#FF0000")).unwrap();
+        app.reload_themes();
+        assert!(app.theme_dirty, "the new colors have to be applied");
+        assert_eq!(app.active_theme().unwrap().accent, [255, 0, 0]);
+        assert_ne!(app.active_theme().unwrap().accent, before.accent);
+
+        // A new file shows up in the list.
+        std::fs::write(
+            path.with_file_name("themes").join("sunset.json"),
+            r##"{"name": "Sunset", "panel": "#201010", "page": "#100808",
+                 "text": "#EEE", "accent": "#FF8000"}"##,
+        )
+        .unwrap();
+        app.reload_themes();
+        assert!(app.themes.get("sunset").is_some());
+
+        // A broken edit is reported, and the theme falls back to the system's
+        // instead of crashing.
+        std::fs::write(&file, "{ oops").unwrap();
+        app.reload_themes();
+        assert_eq!(app.themes.problems.len(), 1);
+        assert!(app.active_theme().is_none());
     }
 }

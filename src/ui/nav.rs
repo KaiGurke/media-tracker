@@ -147,14 +147,8 @@ fn rounded_top_border(rect: egui::Rect, radius: f32, color: egui::Color32) -> eg
 /// The accent gradient (start, end) of the active theme.
 fn accent_gradient(ui: &egui::Ui) -> (egui::Color32, egui::Color32) {
     let start = ui.visuals().selection.bg_fill;
-    let end = theme::accent_end(ui.ctx()).unwrap_or_else(|| {
-        // No custom theme: derive an end color from the start color.
-        egui::Color32::from_rgb(
-            start.r().saturating_add(40),
-            start.g().saturating_sub(20),
-            start.b().saturating_add(60),
-        )
-    });
+    // The system theme has no end color of its own; derive one.
+    let end = theme::accent_end(ui.ctx()).unwrap_or_else(|| theme::derived_accent_end(start));
     (start, end)
 }
 
@@ -686,9 +680,9 @@ mod tests {
     #[test]
     fn selected_button_shows_the_full_accent_gradient_from_top_to_bottom() {
         let ctx = test_context();
-        theme::apply(&ctx, Some(Theme::midnight()));
+        theme::apply(&ctx, Some(Theme::dark()));
         let drawn = draw_nav(&ctx, View::Browse, &[]);
-        let theme = Theme::midnight();
+        let theme = Theme::dark();
 
         // The first gradient drawn is the Browse button, which is selected.
         let browse = &drawn.fills[0];

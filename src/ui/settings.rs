@@ -5,7 +5,8 @@ use std::path::Path;
 use eframe::egui;
 
 use crate::i18n::{t, Text};
-use crate::models::{Language, Settings, ThemePreset};
+use crate::models::{Language, Settings, ThemeChoice};
+use crate::themes::ThemeLibrary;
 use crate::ui::icons::{self, Icon};
 
 /// What happened on the Settings page this frame.
@@ -17,17 +18,32 @@ pub struct SettingsOutcome {
     pub theme_changed: bool,
     /// The user is still typing in a text box, so saving can wait.
     pub editing_text: bool,
+    /// The user asked to read the themes folder again.
+    pub reload_themes: bool,
+    /// Something went wrong that the user should be told about.
+    pub error: Option<String>,
 }
 
-fn preset_name(lang: Language, preset: ThemePreset) -> &'static str {
-    match preset {
-        ThemePreset::System => t(lang, Text::ThemeSystem),
-        ThemePreset::Dark => t(lang, Text::ThemeDark),
-        ThemePreset::Light => t(lang, Text::ThemeLight),
-        ThemePreset::Midnight => t(lang, Text::ThemeMidnight),
-        ThemePreset::Forest => t(lang, Text::ThemeForest),
-        ThemePreset::Custom => t(lang, Text::ThemeCustom),
+/// The name of a theme choice in the theme list.
+fn choice_name(lang: Language, choice: &ThemeChoice, themes: &ThemeLibrary) -> String {
+    match choice {
+        ThemeChoice::System => t(lang, Text::ThemeSystem).to_string(),
+        ThemeChoice::Dark => t(lang, Text::ThemeDark).to_string(),
+        ThemeChoice::Light => t(lang, Text::ThemeLight).to_string(),
+        ThemeChoice::File(id) => match themes.get(id) {
+            Some(entry) => entry.name.clone(),
+            None => format!("{id} ({})", t(lang, Text::ThemeFileMissing)),
+        },
     }
+}
+
+/// Opens `dir` in the system's file manager, creating it first if needed.
+/// Returns a message if that did not work.
+fn open_folder(dir: &Path) -> Option<String> {
+    std::fs::create_dir_all(dir)
+        .and_then(|()| open::that(dir))
+        .err()
+        .map(|e| format!("Could not open the folder {}: {e}", dir.display()))
 }
 
 fn section(ui: &mut egui::Ui, icon: Icon, title: &str) {
@@ -41,6 +57,7 @@ fn section(ui: &mut egui::Ui, icon: Icon, title: &str) {
 pub fn show_settings(
     ui: &mut egui::Ui,
     settings: &mut Settings,
+    themes: &ThemeLibrary,
     data_path: &Path,
     settings_path: &Path,
 ) -> SettingsOutcome {
@@ -64,63 +81,62 @@ pub fn show_settings(
 
     // Theme
     section(ui, Icon::Palette, t(lang, Text::Theme));
-    let mut preset = settings.theme_preset;
-    egui::ComboBox::from_id_salt("settings_theme")
-        .selected_text(preset_name(lang, preset))
-        .show_ui(ui, |ui| {
-            for option in ThemePreset::all() {
-                ui.selectable_value(&mut preset, option, preset_name(lang, option));
-            }
-        });
-    if preset != settings.theme_preset {
-        settings.select_preset(preset);
+    let mut choice = settings.theme.clone();
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("settings_theme")
+            .selected_text(choice_name(lang, &choice, themes))
+            .show_ui(ui, |ui| {
+                for built_in in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
+                    let name = choice_name(lang, &built_in, themes);
+                    ui.selectable_value(&mut choice, built_in, name);
+                }
+                if !themes.themes.is_empty() {
+                    ui.separator();
+                }
+                for entry in &themes.themes {
+                    ui.selectable_value(
+                        &mut choice,
+                        ThemeChoice::File(entry.id.clone()),
+                        &entry.name,
+                    );
+                }
+            });
+
+        if ui
+            .add(icons::button(
+                Icon::FolderOpen,
+                t(lang, Text::OpenThemesFolder),
+            ))
+            .on_hover_text(t(lang, Text::OpenThemesFolderTooltip))
+            .clicked()
+        {
+            outcome.error = open_folder(&themes.dir);
+        }
+        if ui
+            .add(icons::button(Icon::RefreshCw, t(lang, Text::ReloadThemes)))
+            .on_hover_text(t(lang, Text::ReloadThemesTooltip))
+            .clicked()
+        {
+            outcome.reload_themes = true;
+        }
+    });
+    if choice != settings.theme {
+        settings.theme = choice;
         outcome.changed = true;
         outcome.theme_changed = true;
     }
+    ui.add_space(2.0);
+    ui.weak(t(lang, Text::ThemesHelp));
 
-    // The system theme has no colors of its own to edit.
-    if settings.theme_preset != ThemePreset::System {
+    if !themes.problems.is_empty() {
         ui.add_space(6.0);
-        let mut theme = settings.custom_theme;
-
-        ui.horizontal(|ui| {
-            ui.label(t(lang, Text::BaseStyle));
-            ui.selectable_value(&mut theme.dark, true, t(lang, Text::ThemeDark));
-            ui.selectable_value(&mut theme.dark, false, t(lang, Text::ThemeLight));
-        });
-        egui::Grid::new("theme_colors")
-            .num_columns(2)
-            .spacing([12.0, 6.0])
-            .show(ui, |ui| {
-                ui.label(t(lang, Text::PanelColor));
-                ui.color_edit_button_srgb(&mut theme.panel);
-                ui.end_row();
-
-                ui.label(t(lang, Text::PageColor));
-                ui.color_edit_button_srgb(&mut theme.page);
-                ui.end_row();
-
-                ui.label(t(lang, Text::TextColor));
-                ui.color_edit_button_srgb(&mut theme.text);
-                ui.end_row();
-
-                ui.label(t(lang, Text::AccentColor));
-                ui.color_edit_button_srgb(&mut theme.accent);
-                ui.end_row();
-
-                ui.label(t(lang, Text::AccentColorEnd));
-                ui.color_edit_button_srgb(&mut theme.accent_end);
-                ui.end_row();
-            });
-
-        if theme != settings.custom_theme {
-            settings.custom_theme = theme;
-            settings.theme_preset = ThemePreset::Custom;
-            outcome.changed = true;
-            outcome.theme_changed = true;
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            icons::with_text(Icon::TriangleAlert, t(lang, Text::ThemeProblems)),
+        );
+        for problem in &themes.problems {
+            ui.weak(problem);
         }
-        ui.add_space(2.0);
-        ui.weak(t(lang, Text::ThemeEditHint));
     }
 
     // Media folder
@@ -162,6 +178,77 @@ pub fn show_settings(
     ui.add_space(6.0);
     ui.label(t(lang, Text::SettingsFileLocation));
     ui.monospace(settings_path.display().to_string());
+    ui.add_space(6.0);
+    ui.label(t(lang, Text::ThemesLoadedFrom));
+    ui.monospace(themes.dir.display().to_string());
 
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Theme;
+    use crate::themes::ThemeEntry;
+
+    fn library() -> ThemeLibrary {
+        ThemeLibrary {
+            dir: "/data/themes".into(),
+            themes: vec![ThemeEntry {
+                id: "sunset".into(),
+                name: "Sunset Glow".into(),
+                theme: Theme::dark(),
+            }],
+            problems: vec!["broken.json: expected value at line 1 column 2".into()],
+        }
+    }
+
+    #[test]
+    fn theme_names_in_the_list() {
+        let themes = library();
+        let name = |choice| choice_name(Language::English, &choice, &themes);
+        assert_eq!(name(ThemeChoice::System), "System");
+        assert_eq!(name(ThemeChoice::Dark), "Dark");
+        assert_eq!(name(ThemeChoice::File("sunset".into())), "Sunset Glow");
+        assert_eq!(
+            name(ThemeChoice::File("gone".into())),
+            "gone (file not found)"
+        );
+    }
+
+    #[test]
+    fn the_settings_page_draws_with_custom_themes_and_problems() {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut settings = Settings {
+            theme: ThemeChoice::File("sunset".into()),
+            ..Settings::default()
+        };
+        let themes = library();
+        let mut outcome = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                outcome = Some(show_settings(
+                    ui,
+                    &mut settings,
+                    &themes,
+                    Path::new("/data/entries.json"),
+                    Path::new("/data/settings.json"),
+                ));
+            },
+        );
+        output.textures_delta.clear();
+        let outcome = outcome.unwrap();
+        // Drawing alone changes nothing.
+        assert!(!outcome.changed && !outcome.theme_changed && !outcome.reload_themes);
+        assert!(outcome.error.is_none());
+        assert_eq!(settings.theme, ThemeChoice::File("sunset".into()));
+    }
 }

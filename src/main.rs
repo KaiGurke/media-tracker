@@ -5,6 +5,7 @@ mod game_info;
 mod i18n;
 mod models;
 mod storage;
+mod themes;
 mod ui;
 
 use app::MediaTrackerApp;

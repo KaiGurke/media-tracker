@@ -410,24 +410,21 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        use crate::models::{Language, ThemePreset};
+        use crate::models::{Language, ThemeChoice};
 
         let path = settings_path_for(&temp_path("settings-roundtrip"));
-        let mut settings = Settings {
+        let settings = Settings {
             language: Language::Dutch,
+            theme: ThemeChoice::File("midnight".into()),
             media_dir: Some("/media".into()),
             ..Settings::default()
         };
-        settings.select_preset(ThemePreset::Midnight);
-        settings.custom_theme.accent = [9, 8, 7];
-        settings.theme_preset = ThemePreset::Custom;
         save_settings(&path, &settings).unwrap();
 
         let loaded = load_settings(&path);
         assert!(loaded.warning.is_none());
         assert!(loaded.settings.language == Language::Dutch);
-        assert!(loaded.settings.theme_preset == ThemePreset::Custom);
-        assert_eq!(loaded.settings.custom_theme.accent, [9, 8, 7]);
+        assert_eq!(loaded.settings.theme, ThemeChoice::File("midnight".into()));
         assert_eq!(loaded.settings.media_dir.as_deref(), Some("/media"));
     }
 

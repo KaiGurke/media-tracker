@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::themes::ThemeEntry;
+
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Language {
     #[default]
@@ -28,34 +30,19 @@ impl Language {
 }
 
 /// Which theme is active. `System` follows the operating system's light/dark
-/// setting; every other choice uses the colors of a [`Theme`].
-#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum ThemePreset {
+/// setting, `Dark` and `Light` are built in, and `File` is a custom theme from a
+/// `.json` file in the themes folder, named by the file name without `.json`.
+#[derive(Clone, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+pub enum ThemeChoice {
     #[default]
     System,
     Dark,
     Light,
-    Midnight,
-    Forest,
-    /// The user's own colors (they edited a preset).
-    Custom,
-}
-
-impl ThemePreset {
-    pub fn all() -> [ThemePreset; 6] {
-        [
-            ThemePreset::System,
-            ThemePreset::Dark,
-            ThemePreset::Light,
-            ThemePreset::Midnight,
-            ThemePreset::Forest,
-            ThemePreset::Custom,
-        ]
-    }
+    File(String),
 }
 
 /// The colors of a theme. All colors are sRGB.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Theme {
     /// Base style for widgets: dark or light.
     pub dark: bool,
@@ -84,59 +71,28 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// The built-in dark theme. Its accent is the blue gradient the system theme
+    /// shows in dark mode (see `theme::system_accent_matches_dark_and_light`).
     pub fn dark() -> Self {
         Self {
             dark: true,
             panel: [27, 27, 27],
             page: [16, 16, 16],
             text: [210, 210, 210],
-            accent: [90, 170, 255],
-            accent_end: [180, 100, 255],
+            accent: [0, 92, 128],
+            accent_end: [40, 72, 188],
         }
     }
 
+    /// The built-in light theme, with the system theme's light-mode blue.
     pub fn light() -> Self {
         Self {
             dark: false,
             panel: [248, 248, 248],
             page: [229, 229, 229],
             text: [30, 30, 30],
-            accent: [0, 120, 215],
-            accent_end: [120, 80, 220],
-        }
-    }
-
-    pub fn midnight() -> Self {
-        Self {
-            dark: true,
-            panel: [22, 27, 45],
-            page: [13, 17, 30],
-            text: [205, 214, 244],
-            accent: [137, 180, 250],
-            accent_end: [200, 140, 255],
-        }
-    }
-
-    pub fn forest() -> Self {
-        Self {
-            dark: true,
-            panel: [28, 38, 32],
-            page: [18, 26, 21],
-            text: [208, 224, 210],
-            accent: [120, 200, 130],
-            accent_end: [80, 180, 200],
-        }
-    }
-
-    /// The colors of a built-in preset. `None` for `System` (no colors of its
-    /// own) and `Custom` (taken from the settings).
-    pub fn of_preset(preset: ThemePreset) -> Option<Theme> {
-        match preset {
-            ThemePreset::Dark => Some(Theme::dark()),
-            ThemePreset::Light => Some(Theme::light()),
-            ThemePreset::Midnight => Some(Theme::midnight()),
-            ThemePreset::Forest => Some(Theme::forest()),
-            ThemePreset::System | ThemePreset::Custom => None,
+            accent: [144, 209, 255],
+            accent_end: [184, 189, 255],
         }
     }
 }
@@ -147,31 +103,55 @@ impl Theme {
 #[serde(default)]
 pub struct Settings {
     pub language: Language,
-    pub theme_preset: ThemePreset,
-    /// Colors used for `ThemePreset::Custom`; also the starting point when the
-    /// user edits a preset.
-    pub custom_theme: Theme,
+    pub theme: ThemeChoice,
     /// Folder where the user keeps their media files (videos etc.).
     pub media_dir: Option<String>,
+
+    /// Old settings files stored the theme as a preset name ("Midnight", ...)
+    /// plus editable colors. They are only read, to convert them with
+    /// [`Settings::migrate_legacy_theme`], and never written back.
+    #[serde(rename = "theme_preset", skip_serializing_if = "Option::is_none")]
+    pub legacy_theme_preset: Option<String>,
+    #[serde(rename = "custom_theme", skip_serializing_if = "Option::is_none")]
+    pub legacy_custom_theme: Option<Theme>,
 }
 
 impl Settings {
-    /// The theme to draw with, or `None` to follow the system theme.
-    pub fn active_theme(&self) -> Option<Theme> {
-        match self.theme_preset {
-            ThemePreset::System => None,
-            ThemePreset::Custom => Some(self.custom_theme),
-            preset => Theme::of_preset(preset),
+    /// The theme to draw with, or `None` to follow the system theme. `themes`
+    /// are the custom themes found in the themes folder; a custom theme whose
+    /// file is gone also follows the system theme.
+    pub fn active_theme(&self, themes: &[ThemeEntry]) -> Option<Theme> {
+        match &self.theme {
+            ThemeChoice::System => None,
+            ThemeChoice::Dark => Some(Theme::dark()),
+            ThemeChoice::Light => Some(Theme::light()),
+            ThemeChoice::File(id) => themes.iter().find(|t| &t.id == id).map(|t| t.theme),
         }
     }
 
-    /// Picks a preset. Built-in presets also fill the editable custom colors, so
-    /// the user can start from them.
-    pub fn select_preset(&mut self, preset: ThemePreset) {
-        if let Some(theme) = Theme::of_preset(preset) {
-            self.custom_theme = theme;
-        }
-        self.theme_preset = preset;
+    /// Converts the theme of an old settings file to the current form. Returns
+    /// the theme file that has to be written for it (`id`, name, colors), if
+    /// any: the colors the user had edited become `custom.json`. Does nothing
+    /// for settings that are already current.
+    pub fn migrate_legacy_theme(&mut self) -> Option<(String, String, Theme)> {
+        let preset = self.legacy_theme_preset.take()?;
+        let colors = self.legacy_custom_theme.take();
+        self.theme = match preset.as_str() {
+            "Dark" => ThemeChoice::Dark,
+            "Light" => ThemeChoice::Light,
+            // These two became theme files.
+            "Midnight" => ThemeChoice::File("midnight".into()),
+            "Forest" => ThemeChoice::File("forest".into()),
+            "Custom" => {
+                if let Some(theme) = colors {
+                    self.theme = ThemeChoice::File("custom".into());
+                    return Some(("custom".into(), "Custom".into(), theme));
+                }
+                ThemeChoice::System
+            }
+            _ => ThemeChoice::System,
+        };
+        None
     }
 
     /// The media folder, if one is set.
@@ -217,26 +197,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn system_preset_has_no_colors_of_its_own() {
-        assert!(Settings::default().active_theme().is_none());
+    fn entry(id: &str, accent: [u8; 3]) -> ThemeEntry {
+        ThemeEntry {
+            id: id.into(),
+            name: id.into(),
+            theme: Theme {
+                accent,
+                ..Theme::dark()
+            },
+        }
     }
 
     #[test]
-    fn selecting_a_preset_fills_the_custom_colors() {
+    fn the_system_theme_has_no_colors_of_its_own() {
+        assert!(Settings::default().active_theme(&[]).is_none());
+    }
+
+    #[test]
+    fn built_in_and_custom_themes_resolve_to_their_colors() {
+        let themes = [entry("midnight", [1, 2, 3])];
         let mut settings = Settings::default();
-        settings.select_preset(ThemePreset::Forest);
-        assert!(settings.active_theme() == Some(Theme::forest()));
-        assert!(settings.custom_theme == Theme::forest());
 
-        // Editing a color and switching to Custom keeps the edit.
-        settings.custom_theme.accent = [1, 2, 3];
-        settings.theme_preset = ThemePreset::Custom;
-        assert_eq!(settings.active_theme().unwrap().accent, [1, 2, 3]);
+        settings.theme = ThemeChoice::Dark;
+        assert_eq!(settings.active_theme(&themes), Some(Theme::dark()));
+        settings.theme = ThemeChoice::Light;
+        assert_eq!(settings.active_theme(&themes), Some(Theme::light()));
 
-        // Choosing "Custom" from the list does not overwrite the edit.
-        settings.select_preset(ThemePreset::Custom);
-        assert_eq!(settings.custom_theme.accent, [1, 2, 3]);
+        settings.theme = ThemeChoice::File("midnight".into());
+        assert_eq!(settings.active_theme(&themes).unwrap().accent, [1, 2, 3]);
+
+        // The file was deleted: follow the system theme instead of failing.
+        settings.theme = ThemeChoice::File("gone".into());
+        assert_eq!(settings.active_theme(&themes), None);
+    }
+
+    fn old_settings(preset: &str) -> Settings {
+        serde_json::from_str(&format!(
+            r#"{{"theme_preset": "{preset}", "custom_theme": {{
+                "dark": false, "panel": [1,2,3], "page": [4,5,6],
+                "text": [7,8,9], "accent": [10,11,12], "accent_end": [13,14,15]
+            }}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn old_presets_move_to_the_new_theme_choice() {
+        for (old, new) in [
+            ("System", ThemeChoice::System),
+            ("Dark", ThemeChoice::Dark),
+            ("Light", ThemeChoice::Light),
+            ("Midnight", ThemeChoice::File("midnight".into())),
+            ("Forest", ThemeChoice::File("forest".into())),
+        ] {
+            let mut settings = old_settings(old);
+            assert!(settings.migrate_legacy_theme().is_none(), "{old}");
+            assert_eq!(settings.theme, new, "{old}");
+            assert!(settings.legacy_theme_preset.is_none());
+            assert!(settings.legacy_custom_theme.is_none());
+        }
+    }
+
+    #[test]
+    fn edited_colors_become_a_custom_theme_file() {
+        let mut settings = old_settings("Custom");
+        let (id, name, theme) = settings.migrate_legacy_theme().unwrap();
+        assert_eq!((id.as_str(), name.as_str()), ("custom", "Custom"));
+        assert_eq!(theme.accent, [10, 11, 12]);
+        assert!(!theme.dark);
+        assert_eq!(settings.theme, ThemeChoice::File("custom".into()));
+    }
+
+    #[test]
+    fn current_settings_are_not_migrated_or_saved_with_old_fields() {
+        let mut settings = Settings {
+            theme: ThemeChoice::File("forest".into()),
+            ..Settings::default()
+        };
+        assert!(settings.migrate_legacy_theme().is_none());
+        assert_eq!(settings.theme, ThemeChoice::File("forest".into()));
+
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(
+            !json.contains("theme_preset") && !json.contains("custom_theme"),
+            "{json}"
+        );
     }
 
     #[test]
@@ -283,7 +328,7 @@ mod tests {
     fn old_or_partial_settings_files_load_with_defaults() {
         let settings: Settings = serde_json::from_str(r#"{"language": "German"}"#).unwrap();
         assert!(settings.language == Language::German);
-        assert!(settings.theme_preset == ThemePreset::System);
+        assert_eq!(settings.theme, ThemeChoice::System);
         assert!(settings.media_dir.is_none());
     }
 }

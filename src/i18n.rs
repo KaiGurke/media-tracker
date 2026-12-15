@@ -132,19 +132,33 @@ texts! {
     ThemeSystem => ["System", "System", "Systeem"],
     ThemeDark => ["Dark", "Dunkel", "Donker"],
     ThemeLight => ["Light", "Hell", "Licht"],
-    ThemeMidnight => ["Midnight", "Mitternacht", "Middernacht"],
-    ThemeForest => ["Forest", "Wald", "Bos"],
-    ThemeCustom => ["Custom", "Benutzerdefiniert", "Aangepast"],
-    BaseStyle => ["Base style", "Grundstil", "Basisstijl"],
-    PanelColor => ["Panel color", "Panelfarbe", "Paneelkleur"],
-    PageColor => ["Page background", "Seitenhintergrund", "Paginaachtergrond"],
-    TextColor => ["Text color", "Textfarbe", "Tekstkleur"],
-    AccentColor => ["Accent color", "Akzentfarbe", "Accentkleur"],
-    AccentColorEnd => ["Accent end", "Akzentende", "Accent einde"],
-    ThemeEditHint => [
-        "Changing a color switches to the Custom theme. Accent uses a gradient from start to end.",
-        "Wenn du eine Farbe änderst, wird das benutzerdefinierte Design verwendet. Der Akzent ist ein Verlauf von Anfang bis Ende.",
-        "Als je een kleur wijzigt, wordt het aangepaste thema gebruikt. Het accent is een verloop van begin tot eind."
+    OpenThemesFolder => ["Open themes folder", "Designordner öffnen", "Themamap openen"],
+    OpenThemesFolderTooltip => [
+        "Open the folder where custom themes (.json files) are kept",
+        "Den Ordner mit eigenen Designs (.json-Dateien) öffnen",
+        "De map met aangepaste thema's (.json-bestanden) openen"
+    ],
+    ReloadThemes => ["Reload", "Neu laden", "Herladen"],
+    ReloadThemesTooltip => [
+        "Look for new or changed theme files",
+        "Nach neuen oder geänderten Designdateien suchen",
+        "Zoek naar nieuwe of gewijzigde themabestanden"
+    ],
+    ThemesHelp => [
+        "Custom themes are .json files in the themes folder. Add a file and it shows up in this list. See THEMES.md for the format.",
+        "Eigene Designs sind .json-Dateien im Designordner. Füge eine Datei hinzu, und sie erscheint in dieser Liste. Das Format steht in THEMES.md.",
+        "Aangepaste thema's zijn .json-bestanden in de themamap. Voeg een bestand toe en het verschijnt in deze lijst. Zie THEMES.md voor het formaat."
+    ],
+    ThemeFileMissing => ["file not found", "Datei nicht gefunden", "bestand niet gevonden"],
+    ThemeProblems => [
+        "These theme files could not be loaded:",
+        "Diese Designdateien konnten nicht geladen werden:",
+        "Deze themabestanden konden niet worden geladen:"
+    ],
+    ThemesLoadedFrom => [
+        "Your custom themes are loaded from:",
+        "Deine eigenen Designs werden geladen aus:",
+        "Je aangepaste thema's worden geladen uit:"
     ],
     GameUrl => ["Game URL", "Spiel-URL", "Game-URL"],
     GameUrlHint => [

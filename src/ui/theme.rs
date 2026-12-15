@@ -43,6 +43,16 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
     visuals
 }
 
+/// The end of the accent gradient when a theme does not give one (the system
+/// theme): the start color shifted towards blue.
+pub fn derived_accent_end(start: Color32) -> Color32 {
+    Color32::from_rgb(
+        start.r().saturating_add(40),
+        start.g().saturating_sub(20),
+        start.b().saturating_add(60),
+    )
+}
+
 /// Id used to store the accent gradient end color on the egui context.
 pub fn accent_end_id() -> egui::Id {
     egui::Id::unique("media_tracker_accent_end")
@@ -112,10 +122,21 @@ mod tests {
         assert_eq!(visuals.selection.bg_fill, Color32::from_rgb(10, 200, 30));
     }
 
+    fn midnight() -> Theme {
+        Theme {
+            dark: true,
+            panel: [22, 27, 45],
+            page: [13, 17, 30],
+            text: [205, 214, 244],
+            accent: [137, 180, 250],
+            accent_end: [200, 140, 255],
+        }
+    }
+
     #[test]
     fn applying_a_theme_switches_the_context_style() {
         let ctx = egui::Context::default();
-        apply(&ctx, Some(Theme::midnight()));
+        apply(&ctx, Some(midnight()));
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         assert_eq!(
             ctx.global_style().visuals.panel_fill,
@@ -129,9 +150,28 @@ mod tests {
             ctx.global_style().visuals.panel_fill,
             Color32::from_rgb(248, 248, 248)
         );
-        assert_eq!(accent_end(&ctx), Some(Color32::from_rgb(120, 80, 220)));
+        assert_eq!(accent_end(&ctx), Some(Color32::from_rgb(184, 189, 255)));
 
         apply(&ctx, None);
         assert_eq!(accent_end(&ctx), None);
+    }
+
+    /// The Dark and Light themes use exactly the accent gradient that the
+    /// system theme shows (egui's selection color and the derived end color), so
+    /// the navigation buttons are the same blue in all three.
+    #[test]
+    fn dark_and_light_use_the_same_blue_as_the_system_theme() {
+        for (theme, system) in [
+            (Theme::dark(), egui::Visuals::dark()),
+            (Theme::light(), egui::Visuals::light()),
+        ] {
+            let start = system.selection.bg_fill;
+            assert_eq!(color(theme.accent), start);
+            assert_eq!(color(theme.accent_end), derived_accent_end(start));
+            assert!(
+                theme.accent_end[2] > theme.accent_end[0],
+                "the gradient ends in blue, not purple"
+            );
+        }
     }
 }
