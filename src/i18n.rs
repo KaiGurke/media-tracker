@@ -95,6 +95,12 @@ texts! {
     Edit => ["Edit", "Bearbeiten", "Bewerken"],
     Delete => ["Delete", "Löschen", "Verwijderen"],
     Open => ["Open", "Öffnen", "Openen"],
+    GamePage => ["Game page", "Spielseite", "Gamepagina"],
+    GamePageTooltip => [
+        "Open the game's page in your browser",
+        "Die Seite des Spiels im Browser öffnen",
+        "Open de pagina van de game in je browser"
+    ],
     OpenTooltip => [
         "Open the linked file with your default app",
         "Verknüpfte Datei mit der Standard-App öffnen",
@@ -146,11 +152,11 @@ texts! {
         "Steam, itch.io, Game Jolt, Epic, EA…",
         "Steam, itch.io, Game Jolt, Epic, EA…"
     ],
-    FetchTitle => ["Fetch title", "Titel holen", "Titel ophalen"],
-    FetchTitleFailed => [
-        "Could not fetch the game title from that URL.",
-        "Titel konnte von dieser URL nicht geladen werden.",
-        "Kon de gametitel niet ophalen van die URL."
+    FetchData => ["Fetch data", "Daten holen", "Gegevens ophalen"],
+    FetchDataFailed => [
+        "Could not fetch the title and genres from that URL.",
+        "Titel und Genres konnten von dieser URL nicht geladen werden.",
+        "Kon de titel en genres niet ophalen van die URL."
     ],
     MediaFolder => ["Media folder", "Medienordner", "Mediamap"],
     MediaFolderHelp => [

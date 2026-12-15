@@ -165,6 +165,7 @@ mod tests {
             Icon::Pencil,
             Icon::Trash2,
             Icon::Play,
+            Icon::ExternalLink,
             Icon::X,
             Icon::Check,
             Icon::TriangleAlert,

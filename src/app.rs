@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, Color32, Order, Sense};
 
+use crate::game_info::{self, GameInfo};
 use crate::i18n::{self, t, ProgressKind, Text};
 use crate::models::{
     ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, View,
@@ -18,92 +19,6 @@ const MAX_ITEMS: u32 = 9999;
 /// Episode/chapter count given to a newly added season/volume when there is
 /// nothing to copy.
 const DEFAULT_ITEMS: u32 = 12;
-
-/// Fetch a game title from a store / listing page URL (Steam, itch.io, …).
-/// Uses the Open Graph title when present, otherwise the HTML `<title>`.
-fn fetch_game_title(url: &str) -> Result<String, String> {
-    let url = url.trim();
-    if url.is_empty() {
-        return Err("empty url".into());
-    }
-    let url = if url.starts_with("http://") || url.starts_with("https://") {
-        url.to_string()
-    } else {
-        format!("https://{url}")
-    };
-
-    let body = ureq::get(&url)
-        .set("User-Agent", "media-tracker/0.1")
-        .call()
-        .map_err(|e| e.to_string())?
-        .into_string()
-        .map_err(|e| e.to_string())?;
-
-    // Prefer og:title
-    if let Some(title) = extract_meta_content(&body, "og:title") {
-        return Ok(clean_title(&title));
-    }
-    // Fall back to <title>…</title>
-    if let Some(start) = body.to_lowercase().find("<title") {
-        let after = &body[start..];
-        if let Some(gt) = after.find('>') {
-            let rest = &after[gt + 1..];
-            if let Some(end) = rest.to_lowercase().find("</title>") {
-                return Ok(clean_title(&rest[..end]));
-            }
-        }
-    }
-    Err("no title found".into())
-}
-
-fn extract_meta_content(html: &str, property: &str) -> Option<String> {
-    // Look for property="…" or name="…" with a content attribute nearby.
-    let lower = html.to_lowercase();
-    let needle = format!("property=\"{property}\"");
-    let needle2 = format!("name=\"{property}\"");
-    let idx = lower.find(&needle).or_else(|| lower.find(&needle2))?;
-    // Search a window around the match for content="…"
-    let window_start = idx.saturating_sub(80);
-    let window_end = (idx + 200).min(html.len());
-    let window = &html[window_start..window_end];
-    let window_lower = window.to_lowercase();
-    let content_key = "content=\"";
-    let c = window_lower.find(content_key)?;
-    let value_start = c + content_key.len();
-    let value_end = window[value_start..].find('"')? + value_start;
-    Some(window[value_start..value_end].to_string())
-}
-
-fn clean_title(raw: &str) -> String {
-    // Decode a few common HTML entities and strip store suffixes.
-    let mut s = raw
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .trim()
-        .to_string();
-    // Common store title suffixes
-    for suffix in [
-        " on Steam",
-        " · Steam",
-        " for PC - Epic Games Store",
-        " | Epic Games Store",
-        " for Windows",
-        " on itch.io",
-        " - itch.io",
-        " | Game Jolt",
-        " on Game Jolt",
-        " | EA App",
-        " on EA App",
-    ] {
-        if let Some(stripped) = s.strip_suffix(suffix) {
-            s = stripped.trim().to_string();
-        }
-    }
-    s
-}
 
 /// Page background: a bit darker than the navigation panel, which keeps the
 /// theme's regular `panel_fill`. Works for both dark and light themes.
@@ -179,8 +94,10 @@ pub struct MediaTrackerApp {
     form_file: String,
     /// Store / listing URL for video games; empty means none.
     form_game_url: String,
-    /// Last error while fetching a game title from a URL (dismissable).
+    /// Last error while fetching game data from a URL (dismissable).
     form_fetch_error: Option<String>,
+    /// Result of the background "Fetch data" request, while one is running.
+    form_fetch_rx: Option<std::sync::mpsc::Receiver<Result<GameInfo, String>>>,
 
     /// Progress was changed in the list and still has to be written to disk.
     progress_dirty: bool,
@@ -371,6 +288,7 @@ impl MediaTrackerApp {
             form_file: String::new(),
             form_game_url: String::new(),
             form_fetch_error: None,
+            form_fetch_rx: None,
             progress_dirty: false,
         }
     }
@@ -566,6 +484,24 @@ impl MediaTrackerApp {
         };
     }
 
+    /// Opens the game's store page in the default browser.
+    fn open_game_page(&mut self, index: usize) {
+        let lang = self.settings.language;
+        let Some(stored) = self
+            .entries
+            .get(index)
+            .and_then(|entry| entry.game_url.as_deref())
+        else {
+            return;
+        };
+        self.open_error = match game_info::normalize_url(stored) {
+            Ok(url) => open::that_detached(&url)
+                .err()
+                .map(|e| i18n::could_not_open(lang, &url, &e.to_string())),
+            Err(e) => Some(i18n::could_not_open(lang, stored, &e)),
+        };
+    }
+
     /// Lets the user pick a file, starting in the media folder from the
     /// settings. Returns it in the form stored in an entry.
     fn choose_file(&self) -> Option<String> {
@@ -595,6 +531,7 @@ impl MediaTrackerApp {
         self.form_file.clear();
         self.form_game_url.clear();
         self.form_fetch_error = None;
+        self.form_fetch_rx = None;
         self.dialog_open = true;
     }
 
@@ -616,6 +553,7 @@ impl MediaTrackerApp {
             self.form_file = entry.file.clone().unwrap_or_default();
             self.form_game_url = entry.game_url.clone().unwrap_or_default();
             self.form_fetch_error = None;
+            self.form_fetch_rx = None;
             self.dialog_open = true;
         }
     }
@@ -737,9 +675,12 @@ impl MediaTrackerApp {
     }
 
     /// Game store / listing URL for video games. Pasting a link and clicking
-    /// "Fetch title" (or leaving the field) pulls the page title into the form.
+    /// "Fetch data" (or leaving the field while the title is empty) loads the
+    /// title and genre tags in the background and puts them into the form.
     fn show_game_url_editor(&mut self, ui: &mut egui::Ui) {
         let lang = self.settings.language;
+        self.poll_fetch(ui.ctx());
+        let fetching = self.form_fetch_rx.is_some();
         icons::label(ui, Icon::Link, t(lang, Text::GameUrl));
         ui.horizontal(|ui| {
             let response = ui.add(
@@ -748,28 +689,20 @@ impl MediaTrackerApp {
                     .hint_text(t(lang, Text::GameUrlHint)),
             );
             let fetch_clicked = ui
-                .add(icons::button(
-                    Icon::CloudDownload,
-                    t(lang, Text::FetchTitle),
-                ))
+                .add_enabled(
+                    !fetching,
+                    icons::button(Icon::CloudDownload, t(lang, Text::FetchData)),
+                )
                 .clicked();
             let should_fetch = fetch_clicked
                 || (response.lost_focus()
                     && !self.form_game_url.trim().is_empty()
                     && self.form_title.trim().is_empty());
-            if should_fetch {
-                match fetch_game_title(self.form_game_url.trim()) {
-                    Ok(title) if !title.is_empty() => {
-                        self.form_title = title;
-                        self.form_fetch_error = None;
-                    }
-                    Ok(_) => {
-                        self.form_fetch_error = Some(t(lang, Text::FetchTitleFailed).to_string());
-                    }
-                    Err(_) => {
-                        self.form_fetch_error = Some(t(lang, Text::FetchTitleFailed).to_string());
-                    }
-                }
+            if should_fetch && !fetching {
+                self.start_fetch(ui.ctx());
+            }
+            if fetching {
+                ui.spinner();
             }
         });
         if let Some(err) = &self.form_fetch_error {
@@ -777,6 +710,59 @@ impl MediaTrackerApp {
                 Color32::LIGHT_RED,
                 icons::with_text(Icon::TriangleAlert, err),
             );
+        }
+    }
+
+    /// Start loading title and genres for the URL in the form on a worker
+    /// thread, so a slow store never freezes the window.
+    fn start_fetch(&mut self, ctx: &egui::Context) {
+        let url = self.form_game_url.trim().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(game_info::fetch(&url));
+            ctx.request_repaint();
+        });
+        self.form_fetch_error = None;
+        self.form_fetch_rx = Some(rx);
+    }
+
+    /// Apply the result of a finished fetch to the form.
+    fn poll_fetch(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.form_fetch_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(info)) => {
+                self.apply_game_info(info);
+                self.form_fetch_rx = None;
+            }
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                let lang = self.settings.language;
+                self.form_fetch_error = Some(t(lang, Text::FetchDataFailed).to_string());
+                self.form_fetch_rx = None;
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100))
+            }
+        }
+    }
+
+    /// Title replaces the form title; genres are added to the tags. Adult
+    /// genres switch the NSFW option on instead of becoming tags.
+    fn apply_game_info(&mut self, info: GameInfo) {
+        if info.nsfw {
+            self.form_nsfw = true;
+        }
+        if !info.title.is_empty() {
+            self.form_title = info.title;
+        }
+        for genre in &info.genres {
+            // A comma would split one genre into several tags.
+            let genre = genre.replace(',', " ");
+            let genre = genre.split_whitespace().collect::<Vec<_>>().join(" ");
+            add_tags(&mut self.form_tags, &genre);
         }
     }
 
@@ -1016,6 +1002,7 @@ impl MediaTrackerApp {
         let mut to_delete: Option<usize> = None;
         let mut to_edit: Option<usize> = None;
         let mut to_open: Option<usize> = None;
+        let mut to_open_page: Option<usize> = None;
         let mut episode_change: Option<(usize, EpisodeProgress)> = None;
         let mut chapter_change: Option<(usize, ChapterProgress)> = None;
 
@@ -1132,6 +1119,21 @@ impl MediaTrackerApp {
                             {
                                 to_edit = Some(index);
                             }
+                            if let Some(url) = &entry.game_url {
+                                if ui
+                                    .small_button(icons::with_text(
+                                        Icon::ExternalLink,
+                                        t(lang, Text::GamePage),
+                                    ))
+                                    .on_hover_text(format!(
+                                        "{}\n{url}",
+                                        t(lang, Text::GamePageTooltip)
+                                    ))
+                                    .clicked()
+                                {
+                                    to_open_page = Some(index);
+                                }
+                            }
                             if let Some(file) = &entry.file {
                                 if ui
                                     .small_button(icons::with_text(Icon::Play, t(lang, Text::Open)))
@@ -1167,6 +1169,9 @@ impl MediaTrackerApp {
         if let Some(index) = to_open {
             self.open_entry_file(index);
         }
+        if let Some(index) = to_open_page {
+            self.open_game_page(index);
+        }
         if let Some(index) = to_delete {
             self.entries.remove(index);
             self.save();
@@ -1200,6 +1205,40 @@ mod tests {
         let mut tags = Vec::new();
         add_tags(&mut tags, "   ,  , #");
         assert!(tags.is_empty());
+    }
+
+    #[test]
+    fn fetched_game_data_fills_title_and_adds_genre_tags_without_duplicates() {
+        let mut app = test_app("fetch-apply");
+        app.open_add_dialog();
+        app.form_tags = vec!["action".into()];
+        app.apply_game_info(GameInfo {
+            title: "Portal 2".into(),
+            genres: vec!["Action".into(), "Puzzle, Co-op".into(), "Adventure".into()],
+            ..Default::default()
+        });
+        assert_eq!(app.form_title, "Portal 2");
+        assert_eq!(app.form_tags, vec!["action", "Puzzle Co-op", "Adventure"]);
+
+        assert!(!app.form_nsfw);
+        app.apply_game_info(GameInfo {
+            title: "Adult Game".into(),
+            genres: vec!["RPG".into()],
+            nsfw: true,
+        });
+        assert!(app.form_nsfw, "an adult genre switches NSFW on");
+        assert!(!app
+            .form_tags
+            .iter()
+            .any(|t| t.to_lowercase().contains("sex")));
+
+        // Nothing found for the title: the typed one stays.
+        app.apply_game_info(GameInfo {
+            title: String::new(),
+            genres: vec![],
+            ..Default::default()
+        });
+        assert_eq!(app.form_title, "Adult Game");
     }
 
     /// An app that never touches the user's real save files.

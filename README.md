@@ -2,12 +2,13 @@
 
 A small, fast, offline desktop app for keeping track of everything you watch, read and play — movies, TV shows, anime, manga, video games, books and comics — in one place.
 
-Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui/tree/master/crates/eframe). There is no account and no server: your list is a single JSON file on your own computer. The only network request is the optional game-title lookup for a pasted Game URL.
+Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://github.com/emilk/egui/tree/master/crates/eframe). There is no account and no server: your list is a single JSON file on your own computer. The only network requests are the optional "Fetch data" lookup for a pasted Game URL.
 
 ## Features
 
 - **Seven categories:** Movies, TV, Anime, Manga, Video Games, Books and Comics, plus a **Browse** page that shows everything at once. The sidebar shows how many items each category holds.
-- **Lucide icons:** the interface uses the [Lucide](https://lucide.dev) icon set for categories, statuses, buttons and settings. The sidebar has rounded buttons with a vertical accent gradient.
+- **Lucide icons:** the interface uses the [Lucide](https://lucide.dev) icon set for categories, statuses, buttons and settings. The sidebar has rounded buttons with a vertical accent gradient and a faint highlight along the top edge.
+- **Game URL and Fetch data:** for Video Games, paste a store link (Steam, itch.io, Epic, Game Jolt, GOG, EA, …) and click **Fetch data**. The title is filled in and the game's genres are added as tags. Adult genres (such as Sexual Content or Nudity) are not added as tags; they switch the NSFW option on instead. Steam and Epic are read through their store APIs, itch.io from its info panel, and any other site from its page metadata (JSON-LD, Open Graph, keywords). The request runs in the background with a 10 second timeout. Entries with a Game URL get a **Game page** button that opens the store page in your browser.
 - **Status per entry:** Watching (Playing for games, Reading for books, comics and manga), Completed, Planned, On Hold or Dropped.
 - **Ratings (0–10)** for completed entries.
 - **Season and episode tracking** for TV and Anime: define how many seasons a show has and how many episodes each season has, then update "Watched up to: Season X, Episode Y" straight from the list. A progress bar shows how many episodes you have watched in total.
@@ -141,6 +142,7 @@ media-tracker/
 └── src/
     ├── main.rs         # entry point: creates the 900x600 window and starts the app
     ├── app.rs          # MediaTrackerApp: state, pages, add/edit dialog, list rendering
+    ├── game_info.rs    # "Fetch data": title and genres from a store URL (store parsers + generic fallback)
     ├── i18n.rs         # all UI texts in English / German / Dutch
     ├── storage.rs      # JSON persistence (entries + settings): load, atomic save, corrupt-file handling
     ├── models/

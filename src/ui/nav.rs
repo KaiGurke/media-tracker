@@ -27,8 +27,10 @@ const PAD_X: f32 = PAD_Y * 2.0;
 const ICON_GAP: f32 = 8.0;
 /// Corner radius of the buttons.
 const CORNER_RADIUS: f32 = 8.0;
-/// Thickness of the lighter border around each button.
+/// Thickness of the lighter border along the top of each button.
 const BORDER_WIDTH: f32 = 1.0;
+/// How opaque the border is at its strongest (the middle of the top edge).
+const BORDER_OPACITY: f32 = 0.6;
 /// How many straight pieces approximate one rounded corner.
 const CORNER_SEGMENTS: usize = 6;
 
@@ -124,20 +126,22 @@ fn rounded_gradient_mesh(
     mesh
 }
 
-/// A rounded border that fades from `top` to `bottom`. Drawn inside `rect`.
-fn rounded_border(
-    rect: egui::Rect,
-    radius: f32,
-    top: egui::Color32,
-    bottom: egui::Color32,
-) -> egui::Shape {
+/// A border along the top edge only: the top-left corner, the straight top and
+/// the top-right corner of the rounded rectangle. It is `color` at
+/// `BORDER_OPACITY` along the top edge and fades out to nothing where the
+/// corners bend down, so it has no hard ends. Drawn inside `rect`.
+fn rounded_top_border(rect: egui::Rect, radius: f32, color: egui::Color32) -> egui::Shape {
     let inset = BORDER_WIDTH / 2.0;
     let line = rect.shrink(inset);
-    let points = rounded_outline(line, radius - inset, CORNER_SEGMENTS);
+    let outline = rounded_outline(line, radius - inset, CORNER_SEGMENTS);
+    // The outline starts at the left end of the top-left corner's arc; the
+    // top-right corner's arc ends at index 2 * SEGMENTS + 1.
+    let points = outline[..=2 * CORNER_SEGMENTS + 1].to_vec();
     let stroke = PathStroke::new_uv(BORDER_WIDTH, move |bounds, pos| {
-        mix(top, bottom, vertical_position(bounds, pos.y))
+        let away_from_top = vertical_position(bounds, pos.y);
+        color.gamma_multiply(BORDER_OPACITY * (1.0 - away_from_top))
     });
-    egui::Shape::Path(PathShape::closed_line(points, stroke))
+    egui::Shape::Path(PathShape::line(points, stroke))
 }
 
 /// The accent gradient (start, end) of the active theme.
@@ -173,8 +177,7 @@ fn accent_strength(selected: bool, hovered: bool, pressed: bool) -> f32 {
 struct ButtonStyle {
     top: egui::Color32,
     bottom: egui::Color32,
-    border_top: egui::Color32,
-    border_bottom: egui::Color32,
+    border: egui::Color32,
     text: egui::Color32,
 }
 
@@ -186,14 +189,12 @@ fn button_style(
 ) -> ButtonStyle {
     let top = mix(panel, start, strength);
     let bottom = mix(panel, end, strength);
-    // The border is a lighter version of the accent gradient.
+    // The border is a lighter version of the accent's start color.
     let light_start = mix(start, egui::Color32::WHITE, 0.45);
-    let light_end = mix(end, egui::Color32::WHITE, 0.45);
     ButtonStyle {
         top,
         bottom,
-        border_top: mix(top, light_start, 0.7),
-        border_bottom: mix(bottom, light_end, 0.7),
+        border: mix(top, light_start, 0.7),
         // Strong accents need black or white text; faint ones keep the theme's.
         text: if strength >= 0.5 {
             theme::contrast_on(mix(top, bottom, 0.5))
@@ -211,7 +212,7 @@ fn button_height(content_height: f32) -> f32 {
 
 /// A navigation button: an icon, a label and an optional item count on the
 /// right (left out when 0), on a rounded background with a vertical accent
-/// gradient and a lighter rounded border. Returns `true` when clicked.
+/// gradient and a lighter, translucent border along its rounded top edge. Returns `true` when clicked.
 fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count: usize) -> bool {
     let label_font = egui::FontId::proportional(BUTTON_SIZE);
     let icon_font = icons::font_id(ICON_SIZE);
@@ -240,20 +241,14 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
         );
         let painter = ui.painter();
 
-        // Gradient background, then the border on top (it also hides the
-        // un-smoothed edge of the background mesh).
+        // Gradient background, then the top border over it.
         painter.add(egui::Shape::mesh(rounded_gradient_mesh(
             rect,
             CORNER_RADIUS,
             style.top,
             style.bottom,
         )));
-        painter.add(rounded_border(
-            rect,
-            CORNER_RADIUS,
-            style.border_top,
-            style.border_bottom,
-        ));
+        painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
 
         let icon_pos = rect.left_center() + egui::vec2(PAD_X, 0.0);
         painter.text(
@@ -625,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn every_nav_button_has_a_rounded_gradient_and_a_lighter_border() {
+    fn every_nav_button_has_a_rounded_gradient_and_a_faint_top_border() {
         let ctx = test_context();
         let drawn = draw_nav(&ctx, View::Browse, &[]);
 
@@ -660,16 +655,31 @@ mod tests {
                 .color;
             assert_ne!(top, bottom, "must be a gradient");
 
-            // The border is closed, follows the button and is lighter than it.
-            assert!(border.closed);
+            // The border is an open line along the top only: it stays in the
+            // upper half of the button, spans its width and is lighter than
+            // the fill, but translucent.
+            assert!(!border.closed);
             let outline = egui::Rect::from_points(&border.points);
             assert!(
                 bounds.contains_rect(outline.shrink(0.01)),
                 "border inside button"
             );
             assert!((outline.width() - (bounds.width() - BORDER_WIDTH)).abs() < 0.01);
-            assert!(brightness(border_color_at(border, 0.0)) > brightness(top));
-            assert!(brightness(border_color_at(border, 1.0)) > brightness(bottom));
+            assert!(outline.bottom() <= bounds.top() + CORNER_RADIUS + 0.01);
+            assert!(border.points.iter().all(|p| p.y < bounds.center().y));
+
+            let at_top = border_color_at(border, 0.0);
+            let at_end = border_color_at(border, 1.0);
+            assert!(
+                at_top.a() > 0 && at_top.a() < 255,
+                "translucent: {at_top:?}"
+            );
+            assert!(
+                (at_top.a() as f32 - BORDER_OPACITY * 255.0).abs() < 2.0,
+                "opacity {at_top:?}"
+            );
+            assert!(at_end.a() <= 1, "fades out where the corners bend down");
+            assert!(brightness(at_top) > 0);
         }
     }
 
