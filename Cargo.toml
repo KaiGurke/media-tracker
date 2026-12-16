@@ -12,3 +12,4 @@ rfd = "0.18"
 open = "5.4"
 ureq = "2.12"
 lucide-icons = "1.91.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }

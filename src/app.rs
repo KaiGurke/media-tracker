@@ -4,11 +4,12 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, Color32, Order, Sense};
 
+use crate::background::{self, BackgroundCache};
 use crate::game_info::{self, GameInfo};
 use crate::i18n::{self, t, ProgressKind, Text};
 use crate::models::{
     ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, Theme,
-    View,
+    ThemeChoice, View,
 };
 use crate::themes::{self, ThemeLibrary};
 use crate::ui::icons::{self, Icon};
@@ -74,6 +75,8 @@ pub struct MediaTrackerApp {
     window_focused: bool,
     /// The themes folder was read since the Settings page was opened.
     themes_checked_on_settings: bool,
+    /// Background images of the active theme, loaded on demand.
+    backgrounds: BackgroundCache,
     /// The user is typing in a settings text box.
     settings_text_focus: bool,
     /// Last failure to open an entry's file (dismissable).
@@ -136,12 +139,21 @@ fn search_row(
                 .min_size(egui::vec2(0.0, SEARCH_ROW_HEIGHT))
                 .align(egui::Align2::LEFT_CENTER),
         );
-        let add = ui
-            .add_sized(
+        // Glossy themes get a gradient button that matches the navigation bar.
+        let add = if theme::gloss(ui.ctx()).is_some() {
+            ui::accent_icon_button(
+                ui,
+                egui::vec2(ADD_BUTTON_WIDTH, SEARCH_ROW_HEIGHT),
+                Icon::Plus,
+                16.0,
+            )
+        } else {
+            ui.add_sized(
                 [ADD_BUTTON_WIDTH, SEARCH_ROW_HEIGHT],
                 egui::Button::new(icons::rich(Icon::Plus, 16.0)),
             )
-            .on_hover_text(add_tooltip);
+        }
+        .on_hover_text(add_tooltip);
         (search, add)
     })
     .inner
@@ -303,6 +315,7 @@ impl MediaTrackerApp {
             themes: ThemeLibrary::load(&themes_dir),
             window_focused: true,
             themes_checked_on_settings: false,
+            backgrounds: BackgroundCache::default(),
             settings_text_focus: false,
             open_error: None,
             dialog_open: false,
@@ -354,7 +367,23 @@ impl eframe::App for MediaTrackerApp {
             Some(theme) => Color32::from_rgb(theme.page[0], theme.page[1], theme.page[2]),
             None => page_background(ui.visuals()),
         };
-        let page_frame = egui::Frame::central_panel(ui.style()).fill(background);
+        // A theme's background image goes behind the pages only. It is laid out
+        // over the whole window and cut to the page area, so it continues
+        // behind the navigation bar, which is drawn first and stays plain.
+        let page_rect = ui.available_rect_before_wrap();
+        let image = self.page_background_image(ui.ctx());
+        if let Some((texture, dim)) = &image {
+            let window = ui.ctx().content_rect();
+            ui.painter().rect_filled(page_rect, 0.0, background);
+            background::paint(ui.painter(), page_rect, window, texture, *dim);
+        }
+        // With an image the panel itself must not paint over it.
+        let fill = if image.is_some() {
+            Color32::TRANSPARENT
+        } else {
+            background
+        };
+        let page_frame = egui::Frame::central_panel(ui.style()).fill(fill);
         egui::CentralPanel::default()
             .frame(page_frame)
             .show(ui, |ui| {
@@ -453,11 +482,27 @@ impl MediaTrackerApp {
         self.settings.active_theme(&self.themes.themes)
     }
 
+    /// The background image of the current page and how much to dim it, once it
+    /// has loaded. `None` for themes without an image for this page.
+    fn page_background_image(&mut self, ctx: &egui::Context) -> Option<(egui::TextureHandle, f32)> {
+        let ThemeChoice::File(id) = &self.settings.theme else {
+            return None;
+        };
+        let wanted = self
+            .themes
+            .get(id)?
+            .backgrounds
+            .for_page(themes::page_key(self.current_view))?;
+        let texture = self.backgrounds.get(ctx, &wanted)?;
+        Some((texture, wanted.dim))
+    }
+
     /// Reads the themes folder again and re-applies the active theme if its
     /// colors changed (or its file appeared or vanished).
     fn reload_themes(&mut self) {
         let before = self.active_theme();
         self.themes = ThemeLibrary::load(&self.themes.dir);
+        self.backgrounds.forget_failures();
         if self.active_theme() != before {
             self.theme_dirty = true;
         }
@@ -468,10 +513,13 @@ impl MediaTrackerApp {
             self.themes_checked_on_settings = true;
             self.reload_themes();
         }
+        let mut image_problems = self.themes.image_problems.clone();
+        image_problems.extend(self.backgrounds.errors());
         let outcome = ui::show_settings(
             ui,
             &mut self.settings,
             &self.themes,
+            &image_problems,
             &self.data_path,
             &self.settings_path,
         );
@@ -1815,5 +1863,232 @@ mod tests {
         app.reload_themes();
         assert_eq!(app.themes.problems.len(), 1);
         assert!(app.active_theme().is_none());
+    }
+    /// Everything drawn in one frame of the whole app.
+    fn draw_frame(
+        ctx: &egui::Context,
+        app: &mut MediaTrackerApp,
+        screen: egui::Rect,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+        });
+        output.textures_delta.clear();
+        output.shapes
+    }
+
+    /// The meshes that draw a picture (every texture except egui's font atlas).
+    fn picture_meshes(
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> Vec<(usize, egui::Rect, egui::Rect)> {
+        shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, clipped)| match &clipped.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    Some((index, clipped.clip_rect, mesh.calc_bounds()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_theme_background_is_drawn_behind_the_pages_and_not_in_the_navbar() {
+        let path = fresh_data_path("background");
+        let mut app = MediaTrackerApp::with_data_path(path.clone());
+        let themes = path.with_file_name("themes");
+        image::RgbImage::from_pixel(64, 40, image::Rgb([200, 40, 40]))
+            .save(themes.join("pic.png"))
+            .unwrap();
+        std::fs::write(
+            themes.join("pic.json"),
+            r##"{
+                "panel": "#202020", "page": "#101010", "text": "#FFF", "accent": "#08F",
+                "background": { "image": "pic.png", "dim": 0.5 },
+                "page_backgrounds": { "settings": { "image": "" } }
+            }"##,
+        )
+        .unwrap();
+        app.reload_themes();
+        app.settings.theme = ThemeChoice::File("pic".into());
+        app.theme_dirty = true;
+
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+
+        // The picture loads in the background; until then the page is plain.
+        let started = std::time::Instant::now();
+        let shapes = loop {
+            let shapes = draw_frame(&ctx, &mut app, window);
+            if !picture_meshes(&shapes).is_empty() {
+                break shapes;
+            }
+            assert!(started.elapsed().as_secs() < 10, "the picture never showed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+
+        let pictures = picture_meshes(&shapes);
+        assert_eq!(pictures.len(), 1);
+        let (index, clip, bounds) = pictures[0];
+        // Only the page shows the picture; the navigation bar (200 wide) does not.
+        assert!(clip.left() >= 200.0, "clipped to the page, got {clip:?}");
+        assert_eq!(clip.right(), 900.0);
+        // But it is laid out over the whole window, so it continues behind the bar.
+        assert!(
+            bounds.contains_rect(window),
+            "{bounds:?} should cover {window:?}"
+        );
+
+        // A dim layer of the right strength follows, over the page only.
+        let dim = shapes[index + 1..]
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.fill.a() < 255 => {
+                    Some((clipped.clip_rect, rect.rect, rect.fill))
+                }
+                _ => None,
+            })
+            .expect("a dim layer");
+        assert_eq!(dim.0, clip);
+        assert_eq!(dim.1, clip);
+        assert_eq!(dim.2, Color32::from_black_alpha(128));
+
+        // Nothing opaque the size of the page is painted over the picture
+        // afterwards (small things like the search box are fine).
+        let covered = shapes[index + 1..]
+            .iter()
+            .any(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => {
+                    rect.fill.a() == 255 && rect.rect.width() > 600.0 && rect.rect.height() > 400.0
+                }
+                _ => false,
+            });
+        assert!(!covered, "the page background must not hide the picture");
+        // And nothing of the picture is drawn where the navbar is.
+        assert!(shapes
+            .iter()
+            .filter(|clipped| clipped.clip_rect.right() <= 200.0)
+            .all(|clipped| !matches!(&clipped.shape,
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())));
+
+        // A page that turns the picture off shows the plain page color again.
+        app.current_view = View::Settings;
+        let shapes = draw_frame(&ctx, &mut app, window);
+        assert!(picture_meshes(&shapes).is_empty());
+        let plain = shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill == Color32::from_rgb(16, 16, 16) && rect.rect.width() > 400.0
+            }
+            _ => false,
+        });
+        assert!(
+            plain,
+            "the settings page is drawn in the theme's page color"
+        );
+    }
+
+    #[test]
+    fn themes_without_a_background_draw_no_picture() {
+        let path = fresh_data_path("no-background");
+        let mut app = MediaTrackerApp::with_data_path(path);
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        for choice in [
+            ThemeChoice::System,
+            ThemeChoice::Dark,
+            ThemeChoice::File("midnight".into()),
+        ] {
+            app.settings.theme = choice;
+            app.theme_dirty = true;
+            let shapes = draw_frame(&ctx, &mut app, window);
+            assert!(picture_meshes(&shapes).is_empty());
+        }
+    }
+    /// The number of triangles drawn in a frame (every glossy layer adds some).
+    fn triangle_count(shapes: &[egui::epaint::ClippedShape]) -> usize {
+        shapes
+            .iter()
+            .map(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) => mesh.indices.len() / 3,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn glossy_themes_add_a_highlight_to_the_nav_buttons_and_the_add_button() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let draw_with = |gloss: Option<crate::models::GlossStyle>| {
+            let ctx = egui::Context::default();
+            icons::install(&ctx);
+            let mut app = test_app("gloss");
+            app.settings.theme = ThemeChoice::Dark;
+            theme::apply(
+                &ctx,
+                Some(Theme {
+                    gloss,
+                    ..Theme::dark()
+                }),
+            );
+            app.theme_dirty = false;
+            draw_frame(&ctx, &mut app, window)
+        };
+
+        let flat = triangle_count(&draw_with(None));
+        let mut looks = Vec::new();
+        for style in crate::models::GlossStyle::all() {
+            let glossy = triangle_count(&draw_with(Some(style)));
+            // Nine nav buttons plus the add button each get a highlight.
+            assert!(glossy > flat + 10 * 4, "{style:?}: {glossy} vs {flat}");
+            looks.push(glossy);
+        }
+        looks.sort();
+        looks.dedup();
+        assert_eq!(looks.len(), 3, "the three styles are built differently");
+    }
+
+    #[test]
+    fn the_glossy_add_button_still_lines_up_with_the_search_box() {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        theme::apply(
+            &ctx,
+            Some(Theme {
+                gloss: Some(crate::models::GlossStyle::Glass),
+                ..Theme::dark()
+            }),
+        );
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let mut query = String::new();
+        let mut rects = None;
+        let mut clicked = false;
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        // Two frames: the theme takes effect at the start of the next pass.
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let (search, add) = search_row(ui, &mut query, "Search", "Add");
+                    rects = Some((search.rect, add.rect));
+                    clicked |= add.clicked();
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let (search, add) = rects.unwrap();
+        assert_eq!(add.height(), SEARCH_ROW_HEIGHT);
+        assert_eq!(add.width(), ADD_BUTTON_WIDTH);
+        assert!((search.top() - add.top()).abs() < 0.01);
+        assert!((search.bottom() - add.bottom()).abs() < 0.01);
+        assert!(!clicked);
     }
 }

@@ -155,6 +155,11 @@ texts! {
         "Diese Designdateien konnten nicht geladen werden:",
         "Deze themabestanden konden niet worden geladen:"
     ],
+    ThemeImageProblems => [
+        "These background images could not be used:",
+        "Diese Hintergrundbilder konnten nicht verwendet werden:",
+        "Deze achtergrondafbeeldingen konden niet worden gebruikt:"
+    ],
     ThemesLoadedFrom => [
         "Your custom themes are loaded from:",
         "Deine eigenen Designs werden geladen aus:",

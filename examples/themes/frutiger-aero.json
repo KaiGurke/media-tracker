@@ -1,0 +1,20 @@
+{
+  "name": "Frutiger Aero",
+  "author": "Media Tracker",
+  "description": "Glossy aqua buttons, a bright sky with soap bubbles and a green hill. Example of glossy buttons and backgrounds.",
+  "base": "light",
+  "panel": "#CDEAF8",
+  "page": "#EAF7FD",
+  "text": "#0A3350",
+  "accent": "#5BD0FF",
+  "accent_end": "#0A78C8",
+  "glossy": true,
+  "gloss_style": "aqua",
+  "background": {
+    "image": "frutiger-aero-bg.jpg",
+    "blur": 2
+  },
+  "page_backgrounds": {
+    "settings": { "blur": 14 }
+  }
+}

@@ -15,7 +15,7 @@ Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://gi
 - **Volume and chapter tracking** for Manga, Books and Comics: define how many volumes there are and how many chapters each volume has, then update "Read up to: Volume X, Chapter Y" from the list, with the same total progress bar.
 - **Linked files:** attach a file (for example a video) to any entry and open it with your default app using the **Open** button. The file picker starts in the media folder you set in Settings.
 - **Three languages:** English, German (Deutsch) and Dutch (Nederlands), switchable at any time in Settings.
-- **Themes as JSON files:** follow the system theme, use Dark or Light, or pick a custom theme. Custom themes are small `.json` files in a themes folder (Midnight and Forest are included); **Settings → Theme** has a button that opens the folder. Writing your own takes a few lines, see [THEMES.md](THEMES.md).
+- **Themes as JSON files:** follow the system theme, use Dark or Light, or pick a custom theme. Custom themes are small `.json` files in a themes folder (Midnight and Forest are included); **Settings → Theme** has a button that opens the folder. Themes can also set a background picture behind the pages (blurred and dimmed as you like, and a different one per page). Writing your own takes a few lines, see [THEMES.md](THEMES.md). Themes can also make the navigation buttons and the add button glossy, in three different looks (aqua, glass, streak). `examples/themes/` has two examples: **xp** (a background picture) and **Frutiger Aero** (glossy buttons and a background).
 - **Tags:** free-form tags (type a tag and press Enter or a comma). Duplicates are ignored regardless of case.
 - **NSFW flag** to mark entries.
 - **Notes** for anything else you want to remember.
@@ -138,11 +138,13 @@ cargo install --path .
 
 ```
 media-tracker/
-├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open, ureq, lucide-icons
+├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open, ureq, lucide-icons, image
 ├── THEMES.md           # how to write a custom theme
+├── examples/themes/    # example themes: xp (background picture) and frutiger-aero (glossy buttons)
 ├── assets/themes/      # the theme files copied into a new themes folder (midnight.json, forest.json)
 └── src/
     ├── main.rs         # entry point: creates the 900x600 window and starts the app
+    ├── background.rs   # theme background pictures: load, blur and cache them, draw them behind the pages
     ├── app.rs          # MediaTrackerApp: state, pages, add/edit dialog, list rendering
     ├── game_info.rs    # "Fetch data": title and genres from a store URL (store parsers + generic fallback)
     ├── i18n.rs         # all UI texts in English / German / Dutch
@@ -153,6 +155,7 @@ media-tracker/
     │   ├── settings.rs # Settings, Language, Theme and ThemeChoice, media-folder path logic
     │   └── view.rs     # View enum: the pages in the sidebar
     └── ui/
+        ├── gloss.rs    # glossy button highlights (aqua, glass, streak)
         ├── icons.rs    # Lucide icon font setup, icon helpers, category/status icon mapping
         ├── nav.rs      # left navigation panel: rounded gradient buttons, icons, per-category counts
         ├── settings.rs # the Settings page
@@ -167,6 +170,7 @@ media-tracker/
 - `models/media.rs` holds the data types and the pure logic for episode and chapter counting and for clamping progress when seasons or volumes change. Episodes and chapters share the same helper functions.
 - `i18n.rs` holds every UI text. Each text is one line in the `texts!` table with its English, German and Dutch version, so a missing translation is a compile error. Names of categories, statuses and views, and texts with numbers in them, are small functions in the same file.
 - `themes.rs` reads the custom themes: one `.json` file each in the `themes` folder, with readable error messages for broken files. The app reads the folder on startup, when the Settings page opens, when the window regains focus and on **Reload**.
+- `background.rs` loads a theme's background pictures (decode, shrink and blur on a worker thread) and draws them behind the pages only. They are laid out over the whole window and clipped to the page area, so they continue behind the navigation bar.
 - `ui/theme.rs` converts the active `Theme` into egui `Visuals` and applies it. It runs on startup and whenever the theme changes.
 - Linked files: `Settings::resolve_file` turns the stored path into a real one (relative paths live in the media folder); the **Open** button calls `open::that_detached` on it. File and folder pickers come from the `rfd` crate.
 

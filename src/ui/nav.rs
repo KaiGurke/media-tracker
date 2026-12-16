@@ -7,6 +7,7 @@ use eframe::egui::epaint::{PathShape, PathStroke};
 
 use crate::i18n::{self, t, Text};
 use crate::models::{Language, MediaEntry, MediaType, View};
+use crate::ui::gloss;
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 
@@ -32,7 +33,7 @@ const BORDER_WIDTH: f32 = 1.0;
 /// How opaque the border is at its strongest (the middle of the top edge).
 const BORDER_OPACITY: f32 = 0.6;
 /// How many straight pieces approximate one rounded corner.
-const CORNER_SEGMENTS: usize = 6;
+pub(super) const CORNER_SEGMENTS: usize = 6;
 
 /// How many items belong to `view`: everything for Browse, the matching
 /// category for a category page, and 0 for pages that list nothing.
@@ -63,7 +64,7 @@ fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 
 /// The points of a rounded rectangle, clockwise from the start of the top edge.
 /// `radius` is limited to half of the shorter side.
-fn rounded_outline(rect: egui::Rect, radius: f32, segments: usize) -> Vec<egui::Pos2> {
+pub(super) fn rounded_outline(rect: egui::Rect, radius: f32, segments: usize) -> Vec<egui::Pos2> {
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
     // (corner center, angle the corner's arc starts at). Screen y points down,
     // so the angles run clockwise.
@@ -242,6 +243,10 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
             style.top,
             style.bottom,
         )));
+        // Glossy themes put a highlight over the gradient.
+        if let Some(gloss) = theme::gloss(ui.ctx()) {
+            gloss::paint(painter, rect, CORNER_RADIUS, gloss, 0.65 + 0.35 * strength);
+        }
         painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
 
         let icon_pos = rect.left_center() + egui::vec2(PAD_X, 0.0);
@@ -283,6 +288,70 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
     }
 
     response.clicked()
+}
+
+/// How strongly the accent shows in the add button: always clearly, a little
+/// more under the pointer.
+fn add_button_strength(hovered: bool, pressed: bool) -> f32 {
+    if pressed {
+        0.75
+    } else if hovered {
+        1.0
+    } else {
+        0.9
+    }
+}
+
+/// A button with an icon on a rounded accent gradient, like the navigation
+/// buttons (and glossy when the theme is). Used for the add button when the
+/// theme is glossy; other themes keep a normal button there.
+pub fn accent_icon_button(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    icon: Icon,
+    icon_size: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "+"));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    if ui.is_rect_visible(rect) {
+        let strength =
+            add_button_strength(response.hovered(), response.is_pointer_button_down_on());
+        let style = button_style(
+            ui.visuals().panel_fill,
+            ui.visuals().text_color(),
+            accent_gradient(ui),
+            strength,
+        );
+        let painter = ui.painter();
+        painter.add(egui::Shape::mesh(rounded_gradient_mesh(
+            rect,
+            CORNER_RADIUS,
+            style.top,
+            style.bottom,
+        )));
+        if let Some(gloss) = theme::gloss(ui.ctx()) {
+            gloss::paint(painter, rect, CORNER_RADIUS, gloss, 0.65 + 0.35 * strength);
+        }
+        painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icons::glyph(icon),
+            icons::font_id(icon_size),
+            style.text,
+        );
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect,
+                CORNER_RADIUS,
+                egui::Stroke::new(1.5, style.text),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    response
 }
 
 /// A small section title with an icon, shown above a separator.

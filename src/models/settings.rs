@@ -41,6 +41,30 @@ pub enum ThemeChoice {
     File(String),
 }
 
+/// How glossy buttons are drawn (see `ui/gloss.rs`). Three completely
+/// different looks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GlossStyle {
+    /// A bright, rounded highlight over the upper half and a soft glow at the
+    /// bottom, like a drop of water (Mac OS X Aqua).
+    Aqua,
+    /// The button is split in two at the middle: a lighter top half and a
+    /// darker bottom half with a sharp edge between them, like a pane of glass
+    /// (Windows Vista and 7).
+    Glass,
+    /// Slanted bands of light sweeping across the button, like a reflection.
+    Streak,
+}
+
+impl GlossStyle {
+    /// Every style, for tests.
+    #[cfg(test)]
+    pub fn all() -> [GlossStyle; 3] {
+        [GlossStyle::Aqua, GlossStyle::Glass, GlossStyle::Streak]
+    }
+}
+
 /// The colors of a theme. All colors are sRGB.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Theme {
@@ -58,6 +82,9 @@ pub struct Theme {
     /// from older settings files.
     #[serde(default = "default_accent_end")]
     pub accent_end: [u8; 3],
+    /// Glossy buttons (navigation bar and add button), or `None` for flat ones.
+    #[serde(default)]
+    pub gloss: Option<GlossStyle>,
 }
 
 fn default_accent_end() -> [u8; 3] {
@@ -81,6 +108,7 @@ impl Theme {
             text: [210, 210, 210],
             accent: [0, 92, 128],
             accent_end: [40, 72, 188],
+            gloss: None,
         }
     }
 
@@ -93,6 +121,7 @@ impl Theme {
             text: [30, 30, 30],
             accent: [144, 209, 255],
             accent_end: [184, 189, 255],
+            gloss: None,
         }
     }
 }
@@ -205,6 +234,7 @@ mod tests {
                 accent,
                 ..Theme::dark()
             },
+            backgrounds: Default::default(),
         }
     }
 

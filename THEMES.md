@@ -52,6 +52,10 @@ A complete theme:
 | `name`        | no       | The name shown in the theme list. Default: the file name without `.json`. |
 | `author`      | no       | Free text. The app ignores it. |
 | `description` | no       | Free text. The app ignores it. |
+| `glossy`      | no       | `true` makes the navigation buttons and the add (+) button glossy, see [Glossy buttons](#glossy-buttons). Default: `false`. |
+| `gloss_style` | no       | The look of the gloss: `"aqua"`, `"glass"` or `"streak"`. Default: `"aqua"`. Only used when `glossy` is `true`. |
+| `background`  | no       | A picture behind the pages, see [Background pictures](#background-pictures). |
+| `page_backgrounds` | no  | Changes to the background for single pages, see [Different pictures per page](#different-pictures-per-page). |
 
 ### Colors
 
@@ -71,6 +75,82 @@ You can pick colors with any color picker (search the web for "hex color picker"
 - For a gradient, choose two related hues, for example blue → violet. `accent` is at the top of each button and `accent_end` at the bottom.
 - Set `base` to `"light"` for any theme with light backgrounds. Otherwise widgets such as input boxes and buttons are drawn for dark backgrounds.
 
+## Glossy buttons
+
+Turn the gloss on with `"glossy": true` and pick a look with `"gloss_style"`:
+
+```json
+"glossy": true,
+"gloss_style": "aqua"
+```
+
+The gloss is a translucent highlight drawn over the button's accent gradient, so it works with any `accent` and `accent_end`. For now the **navigation buttons** and the **add (+) button** can be glossy. (With `glossy` on, the add button is drawn as a gradient button like the navigation buttons; without it, it stays a normal button.) Switch it off again with `"glossy": false`; your `gloss_style` is kept for later.
+
+| Style    | Look |
+| -------- | ---- |
+| `aqua`   | A bright, rounded highlight over the upper half of the button and a soft glow along the bottom edge, like a drop of water (the classic Mac OS X look). |
+| `glass`  | The button is split at its middle: a lighter top half and a darker bottom half with a sharp edge between them, like a pane of glass (Windows Vista and 7). |
+| `streak` | Slanted bands of light sweeping across the button, like a reflection. |
+
+The highlight is a little weaker on buttons that are not selected, hovered or pressed. For the best effect pick an `accent` that is not too light, so the white highlight stands out.
+
+### The Frutiger Aero example
+
+`examples/themes/frutiger-aero.json` (with its picture `frutiger-aero-bg.jpg`) is a complete light theme in the style of the early 2000s "Frutiger Aero" look: aqua gloss, a sky with soap bubbles and a green hill, dark blue text. Try `"glass"` and `"streak"` in it to compare the three looks. The picture was drawn for this project, so you can use it freely.
+
+## Background pictures
+
+A theme can put a picture behind the pages (Browse, the categories and Settings):
+
+```json
+"background": {
+  "image": "sky.jpg",
+  "blur": 6,
+  "dim": 0.4
+}
+```
+
+| Field   | Required | What it does |
+| ------- | -------- | ------------ |
+| `image` | yes (for a picture) | The picture file: `.jpg`, `.png` or `.webp`. A plain name is looked up in the themes folder, next to the theme file; you can use a subfolder (`"pictures/sky.jpg"`) or a full path (`"/home/me/sky.jpg"`, `"C:\\Users\\me\\sky.jpg"`, with doubled backslashes on Windows). |
+| `blur`  | no       | From `0` (sharp, the default) to `50` (very blurry). Roughly the blur radius in pixels on a 1920 pixel wide picture, so `5` is a soft focus and `20` or more hides all detail. |
+| `dim`   | no       | From `0` (picture as it is, the default) to `1` (black). Dimming darkens the picture so text stays readable. |
+
+How it looks:
+
+- The picture is **only behind the pages**. The navigation bar stays in the theme's `panel` color on top of it.
+- The picture is sized to the whole window (scaled up evenly until it covers it, centered, the overflow cut off) and the navigation bar simply covers its left part. So the picture does not jump or stretch when the bar is wider or the window is resized.
+- Without a picture, or until it has loaded, the page uses the theme's `page` color. Big pictures are loaded in the background, so the app never freezes.
+- Keep text readable: a bright picture needs a `dim` of `0.4` to `0.6` for white text (a dark theme), or use `blur` to calm down busy pictures.
+- A very large picture is shrunk to at most 2560 pixels on the long side, so there is no point in using bigger files.
+- If you replace the picture file, the app notices the new file the next time it reloads the folder.
+
+### Different pictures per page
+
+`page_backgrounds` changes the background of single pages. The page names are `browse`, `movies`, `tv`, `anime`, `manga`, `video_games`, `books`, `comics` and `settings`. A page only changes what you name in it, everything else comes from `background`:
+
+```json
+"background": { "image": "sky.jpg", "blur": 3, "dim": 0.4 },
+"page_backgrounds": {
+  "settings": { "blur": 14, "dim": 0.65 },
+  "movies":   { "image": "cinema.jpg" },
+  "anime":    { "image": "anime/hero.png", "dim": 0.2 },
+  "books":    { "image": "" }
+}
+```
+
+- `settings` keeps the same picture, but blurs and dims it more so forms are easy to read.
+- `movies` shows another picture and keeps the blur and dim of `background`.
+- `anime` shows another picture in a subfolder with its own dim.
+- `books` has **no** picture: an empty `"image": ""` switches it off for that page.
+- All other pages use `background` as it is.
+
+You do not need a `background` at all: a theme with only `page_backgrounds` gives a picture to just those pages. A page entry that names no `image` (such as `{ "dim": 0.3 }`) does nothing when the theme has no default picture.
+
+### The xp example
+
+`examples/themes/` in the project has a complete example, `xp.json`, with its picture `xp-bliss.jpg`. Copy **both** files into your themes folder, press **Reload** and pick **XP**. It is a good starting point: a blue panel, a green accent, a picture slightly blurred and dimmed, and a stronger blur and dim on the Settings page. (The picture is the Windows XP "Bliss" wallpaper, which belongs to Microsoft. Use it privately, and replace it with your own picture before you share the theme.)
+
 ## The file name
 
 The file name (without `.json`) is how the app remembers your choice, so:
@@ -84,10 +164,14 @@ The file name (without `.json`) is how the app remembers your choice, so:
 If a theme file has a mistake, the app does not crash. The theme is left out of the list and **Settings → Theme** shows the file name and what is wrong with it, for example:
 
 ```text
+sunset.json: background: blur must be a number from 0 to 50, not 80
+sunset.json: page_backgrounds: unknown page "homepage", expected one of browse, movies, tv, ...
 sunset.json: "orange" is not a color, use the form #RRGGBB (for example #1E90FF)
 sunset.json: missing field `accent` at line 9 column 1
 sunset.json: unknown field `acent_end`, expected one of `name`, `author`, ...
 ```
+
+A picture that cannot be found or read does not stop the theme from loading. The theme works without it, and **Settings → Theme** lists the picture under "These background images could not be used", for example `sunset.json: image "sky.jpg" not found` or `sky.jpg: The image format could not be determined`.
 
 The usual causes are a missing comma between two lines, a missing or extra quote or brace, a color without quotes, a misspelled field name (field names are checked, so a typo is reported instead of being ignored) and a missing required field. The line and column point at the problem. If you cannot find it, a JSON checker such as an editor's built-in one helps.
 

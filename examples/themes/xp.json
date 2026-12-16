@@ -1,0 +1,18 @@
+{
+  "name": "XP",
+  "description": "Luna blue panels, a green accent and a green hill behind the pages. Example of theme backgrounds.",
+  "base": "dark",
+  "panel": "#1F4FB5",
+  "page": "#0F2F6B",
+  "text": "#FFFFFF",
+  "accent": "#5DBB3A",
+  "accent_end": "#2F7D1E",
+  "background": {
+    "image": "xp-bliss.jpg",
+    "blur": 3,
+    "dim": 0.5
+  },
+  "page_backgrounds": {
+    "settings": { "blur": 12, "dim": 0.65 }
+  }
+}

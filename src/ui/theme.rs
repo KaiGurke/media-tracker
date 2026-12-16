@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32};
 
-use crate::models::Theme;
+use crate::models::{GlossStyle, Theme};
 
 fn color(rgb: [u8; 3]) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
@@ -53,6 +53,11 @@ pub fn derived_accent_end(start: Color32) -> Color32 {
     )
 }
 
+/// Id used to store the glossy-button style on the egui context.
+fn gloss_id() -> egui::Id {
+    egui::Id::unique("media_tracker_gloss")
+}
+
 /// Id used to store the accent gradient end color on the egui context.
 pub fn accent_end_id() -> egui::Id {
     egui::Id::unique("media_tracker_accent_end")
@@ -66,7 +71,10 @@ pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
             ctx.set_visuals_of(egui::Theme::Dark, egui::Visuals::dark());
             ctx.set_visuals_of(egui::Theme::Light, egui::Visuals::light());
             ctx.set_theme(egui::ThemePreference::System);
-            ctx.data_mut(|d| d.insert_temp(accent_end_id(), None::<Color32>));
+            ctx.data_mut(|d| {
+                d.insert_temp(accent_end_id(), None::<Color32>);
+                d.insert_temp(gloss_id(), None::<GlossStyle>);
+            });
         }
         Some(theme) => {
             let (which, preference) = if theme.dark {
@@ -77,9 +85,18 @@ pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
             ctx.set_visuals_of(which, visuals_for(&theme));
             ctx.set_theme(preference);
             let end = color(theme.accent_end);
-            ctx.data_mut(|d| d.insert_temp(accent_end_id(), Some(end)));
+            ctx.data_mut(|d| {
+                d.insert_temp(accent_end_id(), Some(end));
+                d.insert_temp(gloss_id(), theme.gloss);
+            });
         }
     }
+}
+
+/// The glossy-button style of the active theme; `None` for flat buttons (and
+/// for the system theme).
+pub fn gloss(ctx: &egui::Context) -> Option<GlossStyle> {
+    ctx.data(|d| d.get_temp::<Option<GlossStyle>>(gloss_id()).flatten())
 }
 
 /// Accent gradient end color, if a custom theme is active.
@@ -109,6 +126,7 @@ mod tests {
             text: [7, 8, 9],
             accent: [10, 200, 30],
             accent_end: [30, 100, 200],
+            gloss: None,
         };
         let visuals = visuals_for(&theme);
         assert!(!visuals.dark_mode);
@@ -130,6 +148,7 @@ mod tests {
             text: [205, 214, 244],
             accent: [137, 180, 250],
             accent_end: [200, 140, 255],
+            gloss: Some(GlossStyle::Glass),
         }
     }
 

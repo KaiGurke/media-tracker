@@ -58,6 +58,7 @@ pub fn show_settings(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     themes: &ThemeLibrary,
+    image_problems: &[String],
     data_path: &Path,
     settings_path: &Path,
 ) -> SettingsOutcome {
@@ -138,6 +139,16 @@ pub fn show_settings(
             ui.weak(problem);
         }
     }
+    if !image_problems.is_empty() {
+        ui.add_space(6.0);
+        ui.colored_label(
+            egui::Color32::YELLOW,
+            icons::with_text(Icon::TriangleAlert, t(lang, Text::ThemeImageProblems)),
+        );
+        for problem in image_problems {
+            ui.weak(problem);
+        }
+    }
 
     // Media folder
     section(ui, Icon::FolderOpen, t(lang, Text::MediaFolder));
@@ -198,8 +209,10 @@ mod tests {
                 id: "sunset".into(),
                 name: "Sunset Glow".into(),
                 theme: Theme::dark(),
+                backgrounds: Default::default(),
             }],
             problems: vec!["broken.json: expected value at line 1 column 2".into()],
+            image_problems: Vec::new(),
         }
     }
 
@@ -239,6 +252,7 @@ mod tests {
                     ui,
                     &mut settings,
                     &themes,
+                    &["xp.json: image \"bliss.jpg\" not found".to_string()],
                     Path::new("/data/entries.json"),
                     Path::new("/data/settings.json"),
                 ));
