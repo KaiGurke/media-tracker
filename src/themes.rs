@@ -232,6 +232,14 @@ impl Backgrounds {
         })
     }
 
+    /// Looks at the picture files again (their modification times), after a
+    /// theme file was reused without reading it.
+    pub fn refresh_stamps(&mut self) {
+        for (path, stamp) in &mut self.stamps {
+            *stamp = fs::metadata(path).and_then(|m| m.modified()).ok();
+        }
+    }
+
     /// Image files the theme refers to that do not exist (or cannot be read).
     pub fn missing_images(&self) -> Vec<&Path> {
         self.stamps
@@ -387,6 +395,21 @@ pub fn write_new(dir: &Path, id: &str, name: &str, theme: &Theme) -> io::Result<
     }
 }
 
+/// What identifies the state of a file on disk: when it changed and how big
+/// it is. A file with the same stamp is not read again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+/// A theme file as it was read last time, with the stamp it had then.
+#[derive(Clone, PartialEq, Debug)]
+struct CachedFile {
+    stamp: FileStamp,
+    result: Result<ThemeEntry, String>,
+}
+
 /// The themes found in the folder, and the files that could not be read.
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct ThemeLibrary {
@@ -398,11 +421,26 @@ pub struct ThemeLibrary {
     /// Background images that themes refer to but that are missing. The themes
     /// themselves work, just without that image.
     pub image_problems: Vec<String>,
+    /// Every `.json` file read last time, so [`ThemeLibrary::reload`] only has
+    /// to read the ones that changed.
+    files: BTreeMap<PathBuf, CachedFile>,
 }
 
 impl ThemeLibrary {
     /// Reads every `.json` file in `dir`. A missing folder is an empty library.
     pub fn load(dir: &Path) -> Self {
+        Self::scan(dir, &BTreeMap::new())
+    }
+
+    /// Looks at the folder again. Files that did not change since the last time
+    /// (same size and modification time) are not read or parsed again, so this
+    /// is cheap enough to do whenever the window gets the focus. Pictures are
+    /// checked every time, since a picture can change without its theme file.
+    pub fn reload(&self) -> Self {
+        Self::scan(&self.dir, &self.files)
+    }
+
+    fn scan(dir: &Path, previous: &BTreeMap<PathBuf, CachedFile>) -> Self {
         let mut library = ThemeLibrary {
             dir: dir.to_path_buf(),
             ..Default::default()
@@ -416,31 +454,52 @@ impl ThemeLibrary {
             }
         };
 
-        let mut paths: Vec<PathBuf> = entries
+        // One stat per file; it also tells files from folders.
+        let mut found: Vec<(PathBuf, FileStamp)> = entries
             .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.is_file()
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
+                let stamp = FileStamp {
+                    modified: meta.modified().ok(),
+                    len: meta.len(),
+                };
+                Some((entry.path(), stamp))
             })
             .collect();
-        paths.sort();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for path in paths {
+        for (path, stamp) in found {
+            let cached = match previous.get(&path) {
+                Some(old) if old.stamp == stamp => {
+                    let mut result = old.result.clone();
+                    if let Ok(entry) = &mut result {
+                        entry.backgrounds.refresh_stamps();
+                    }
+                    CachedFile { stamp, result }
+                }
+                _ => {
+                    let id = path
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let result = fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|text| parse(&id, dir, &text));
+                    CachedFile { stamp, result }
+                }
+            };
+
             let file_name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let id = path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let loaded = fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|text| parse(&id, dir, &text));
-            match loaded {
+            match &cached.result {
                 Ok(entry) => {
                     for image in entry.backgrounds.missing_images() {
                         library.image_problems.push(format!(
@@ -448,10 +507,11 @@ impl ThemeLibrary {
                             image.display()
                         ));
                     }
-                    library.themes.push(entry);
+                    library.themes.push(entry.clone());
                 }
                 Err(reason) => library.problems.push(format!("{file_name}: {reason}")),
             }
+            library.files.insert(path, cached);
         }
         library
             .themes
@@ -898,5 +958,134 @@ mod tests {
             theme.backgrounds.for_page("settings").unwrap().blur
                 > theme.backgrounds.for_page("movies").unwrap().blur
         );
+    }
+    /// Sets the modification time of `path` (so a test can make a changed file
+    /// look unchanged, or the other way round).
+    fn set_modified(path: &Path, time: SystemTime) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    #[test]
+    fn reloading_only_reads_the_files_that_changed() {
+        let dir = temp_dir("reload");
+        fs::create_dir_all(&dir).unwrap();
+        let theme = |accent: &str| {
+            format!(r##"{{"panel":"#111","page":"#111","text":"#111","accent":"{accent}"}}"##)
+        };
+        let file = dir.join("a.json");
+        fs::write(&file, theme("#AAAAAA")).unwrap();
+        let stamp = fs::metadata(&file).unwrap().modified().unwrap();
+        fs::write(dir.join("b.json"), theme("#BBBBBB")).unwrap();
+
+        let library = ThemeLibrary::load(&dir);
+        assert_eq!(library.get("a").unwrap().theme.accent, [0xAA; 3]);
+
+        // Nothing changed: the same result.
+        assert_eq!(library.reload(), library);
+
+        // New content with the same size and the same time looks unchanged, so
+        // the old version is kept. (That proves the file is not read again.)
+        fs::write(&file, theme("#CCCCCC")).unwrap();
+        set_modified(&file, stamp);
+        let again = library.reload();
+        assert_eq!(again.get("a").unwrap().theme.accent, [0xAA; 3]);
+
+        // A new modification time is picked up, and only that file changes.
+        set_modified(&file, stamp + std::time::Duration::from_secs(10));
+        let changed = again.reload();
+        assert_eq!(changed.get("a").unwrap().theme.accent, [0xCC; 3]);
+        assert_eq!(changed.get("b"), library.get("b"));
+
+        // Added and removed files are noticed, and a broken file is reported
+        // again until it is fixed.
+        fs::write(dir.join("c.json"), "{ nope").unwrap();
+        fs::remove_file(dir.join("b.json")).unwrap();
+        let after = changed.reload();
+        assert!(after.get("b").is_none());
+        assert_eq!(after.problems.len(), 1);
+        assert_eq!(after.reload().problems, after.problems);
+        fs::write(dir.join("c.json"), theme("#DDDDDD")).unwrap();
+        let fixed = after.reload();
+        assert!(fixed.problems.is_empty());
+        assert!(fixed.get("c").is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reload_notices_a_changed_picture_even_if_the_theme_file_did_not_change() {
+        let dir = temp_dir("reload-picture");
+        fs::create_dir_all(&dir).unwrap();
+        let theme = r##"{"panel":"#111","page":"#111","text":"#111","accent":"#111",
+                         "background":{"image":"p.png"}}"##;
+        fs::write(dir.join("t.json"), theme).unwrap();
+
+        // The picture does not exist yet.
+        let library = ThemeLibrary::load(&dir);
+        assert_eq!(library.image_problems.len(), 1);
+        assert_eq!(
+            library
+                .get("t")
+                .unwrap()
+                .backgrounds
+                .for_page("tv")
+                .unwrap()
+                .stamp,
+            None
+        );
+
+        // It appears: the theme file is untouched, but the problem goes away and
+        // the theme knows the picture's time.
+        fs::write(dir.join("p.png"), "x").unwrap();
+        let library = library.reload();
+        assert!(library.image_problems.is_empty());
+        let first = library
+            .get("t")
+            .unwrap()
+            .backgrounds
+            .for_page("tv")
+            .unwrap()
+            .stamp;
+        assert!(first.is_some());
+
+        // The picture is replaced: the stamp changes, so it is loaded again.
+        set_modified(
+            &dir.join("p.png"),
+            first.unwrap() + std::time::Duration::from_secs(30),
+        );
+        let library = library.reload();
+        let second = library
+            .get("t")
+            .unwrap()
+            .backgrounds
+            .for_page("tv")
+            .unwrap()
+            .stamp;
+        assert_ne!(first, second);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Prints how long a big theme folder takes. Run with
+    /// `cargo test themes_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn themes_timing() {
+        let dir = temp_dir("timing");
+        fs::create_dir_all(&dir).unwrap();
+        for n in 0..300 {
+            fs::write(dir.join(format!("theme-{n}.json")), MINIMAL).unwrap();
+        }
+        let started = std::time::Instant::now();
+        let library = ThemeLibrary::load(&dir);
+        println!("load 300 themes: {:?}", started.elapsed());
+        let started = std::time::Instant::now();
+        let library = library.reload();
+        println!("reload 300 unchanged themes: {:?}", started.elapsed());
+        assert_eq!(library.themes.len(), 300);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -151,6 +151,13 @@ You do not need a `background` at all: a theme with only `page_backgrounds` give
 
 `examples/themes/` in the project has a complete example, `xp.json`, with its picture `xp-bliss.jpg`. Copy **both** files into your themes folder, press **Reload** and pick **XP**. It is a good starting point: a blue panel, a green accent, a picture slightly blurred and dimmed, and a stronger blur and dim on the Settings page. (The picture is the Windows XP "Bliss" wallpaper, which belongs to Microsoft. Use it privately, and replace it with your own picture before you share the theme.)
 
+## Switching themes and loading
+
+- **Smooth switching:** when you pick another theme, the colors change gradually over about a third of a second instead of jumping. The glossy highlight fades in or out (or, between two different styles, the old one fades out before the new one fades in), and background pictures crossfade. The same crossfade happens when you go to a page that has a different picture. Choosing the theme that is already on screen does nothing.
+- **Pictures load in the background:** the app never freezes while a picture loads. Until it is there the old picture (or the page color) stays, and then the new one fades in. The pictures of the theme's other pages are fetched right after you pick the theme, so they are usually ready before you open those pages. A picture file that is used with several blur values is only decoded once.
+- **Cheap reloads:** the themes folder is checked when the app starts, when you open Settings, when you come back to the app window and when you press **Reload**. Theme files are only read again if their size or modification time changed, so even a folder with hundreds of themes takes a couple of milliseconds to check. Pictures are checked every time, so a replaced picture is picked up without touching the theme file.
+- **Big pictures:** a picture is shrunk to at most 2560 pixels on the long side, and a blurred picture is processed at a smaller size, so a very large file does not make the app slower or use more memory. Pictures of about 1920 by 1200 pixels (like the examples) are the sweet spot.
+
 ## The file name
 
 The file name (without `.json`) is how the app remembers your choice, so:

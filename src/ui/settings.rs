@@ -203,17 +203,16 @@ mod tests {
     use crate::themes::ThemeEntry;
 
     fn library() -> ThemeLibrary {
-        ThemeLibrary {
-            dir: "/data/themes".into(),
-            themes: vec![ThemeEntry {
-                id: "sunset".into(),
-                name: "Sunset Glow".into(),
-                theme: Theme::dark(),
-                backgrounds: Default::default(),
-            }],
-            problems: vec!["broken.json: expected value at line 1 column 2".into()],
-            image_problems: Vec::new(),
-        }
+        let mut library = ThemeLibrary::default();
+        library.dir = "/data/themes".into();
+        library.themes = vec![ThemeEntry {
+            id: "sunset".into(),
+            name: "Sunset Glow".into(),
+            theme: Theme::dark(),
+            backgrounds: Default::default(),
+        }];
+        library.problems = vec!["broken.json: expected value at line 1 column 2".into()];
+        library
     }
 
     #[test]

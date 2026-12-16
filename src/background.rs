@@ -7,11 +7,12 @@
 //! navigation bar, which stays plain and opaque on top.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::SystemTime;
 
 use eframe::egui::{self, pos2, Color32, ColorImage, Painter, Rect, TextureHandle, TextureOptions};
+use image::DynamicImage;
 
 use crate::themes::Background;
 
@@ -27,43 +28,52 @@ const BLUR_SHRINK: f32 = 4.0;
 /// Loaded images that are kept before old ones are dropped.
 const MAX_CACHED: usize = 16;
 
-/// Reads the image file, shrinks it and applies the blur.
-pub fn load_image(background: &Background) -> Result<ColorImage, String> {
-    let name = background
-        .image
+/// Reads and decodes the picture file.
+fn decode(path: &Path) -> Result<DynamicImage, String> {
+    let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let image = image::ImageReader::open(&background.image)
+    image::ImageReader::open(path)
         .map_err(|e| format!("{name}: {e}"))?
         .with_guessed_format()
         .map_err(|e| format!("{name}: {e}"))?
         .decode()
-        .map_err(|e| format!("{name}: {e}"))?;
+        .map_err(|e| format!("{name}: {e}"))
+}
 
+/// Shrinks a decoded picture and applies the blur.
+fn process(image: &DynamicImage, blur: f32) -> ColorImage {
     let (width, height) = (image.width() as f32, image.height() as f32);
-    let scale = if background.blur > 0.0 {
-        (BLUR_REFERENCE_WIDTH / width).min(1.0) / (1.0 + background.blur / BLUR_SHRINK)
+    let scale = if blur > 0.0 {
+        (BLUR_REFERENCE_WIDTH / width).min(1.0) / (1.0 + blur / BLUR_SHRINK)
     } else {
         (MAX_SIDE / width.max(height)).min(1.0)
     };
-    let mut image = if scale < 1.0 {
+    let rgb = if scale < 1.0 {
         let new_width = ((width * scale).round() as u32).max(8);
         let new_height = ((height * scale).round() as u32).max(8);
-        image.resize_exact(new_width, new_height, image::imageops::FilterType::Triangle)
+        let mut small =
+            image.resize_exact(new_width, new_height, image::imageops::FilterType::Triangle);
+        if blur > 0.0 {
+            let sigma = blur * small.width() as f32 / BLUR_REFERENCE_WIDTH;
+            small = small.blur(sigma.max(0.5));
+        }
+        small.to_rgb8()
+    } else if blur > 0.0 {
+        // A small picture: blur it as it is.
+        let sigma = blur * image.width() as f32 / BLUR_REFERENCE_WIDTH;
+        image.blur(sigma.max(0.5)).to_rgb8()
     } else {
-        image
+        image.to_rgb8()
     };
-    if background.blur > 0.0 {
-        let sigma = background.blur * image.width() as f32 / BLUR_REFERENCE_WIDTH;
-        image = image.blur(sigma.max(0.5));
-    }
+    ColorImage::from_rgb([rgb.width() as usize, rgb.height() as usize], rgb.as_raw())
+}
 
-    let rgb = image.to_rgb8();
-    Ok(ColorImage::from_rgb(
-        [rgb.width() as usize, rgb.height() as usize],
-        rgb.as_raw(),
-    ))
+/// Reads the image file, shrinks it and applies the blur.
+#[cfg(test)]
+fn load_image(background: &Background) -> Result<ColorImage, String> {
+    decode(&background.image).map(|image| process(&image, background.blur))
 }
 
 /// Where to draw an image of `image_size` so that it covers `window` completely
@@ -76,19 +86,136 @@ pub fn cover_rect(window: Rect, image_size: egui::Vec2) -> Rect {
     Rect::from_center_size(window.center(), image_size * scale)
 }
 
-/// Draws the background into `area` (the page): the image covers the whole
-/// `window`, only the part inside `area` is visible, then it is dimmed.
-pub fn paint(painter: &Painter, area: Rect, window: Rect, texture: &TextureHandle, dim: f32) {
+/// One picture on screen: the texture and how much to dim it.
+#[derive(Clone)]
+pub struct Layer {
+    pub texture: TextureHandle,
+    pub dim: f32,
+}
+
+impl Layer {
+    fn same_as(&self, other: &Layer) -> bool {
+        self.texture.id() == other.texture.id() && self.dim == other.dim
+    }
+}
+
+/// Draws a background layer into `area` (the page): the picture covers the whole
+/// `window`, only the part inside `area` is visible, then it is dimmed. `alpha`
+/// (0 to 1) fades the whole layer, dim included.
+pub fn paint(painter: &Painter, area: Rect, window: Rect, layer: &Layer, alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
     let painter = painter.with_clip_rect(area);
     painter.image(
-        texture.id(),
-        cover_rect(window, texture.resolution_vec2()),
+        layer.texture.id(),
+        cover_rect(window, layer.texture.resolution_vec2()),
         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        Color32::WHITE,
+        // A white tint with this alpha scales the picture's (premultiplied)
+        // color and opacity.
+        Color32::from_white_alpha((alpha * 255.0).round() as u8),
     );
+    let dim = layer.dim.clamp(0.0, 1.0) * alpha;
     if dim > 0.0 {
-        let alpha = (dim.clamp(0.0, 1.0) * 255.0).round() as u8;
-        painter.rect_filled(area, 0.0, Color32::from_black_alpha(alpha));
+        painter.rect_filled(
+            area,
+            0.0,
+            Color32::from_black_alpha((dim * 255.0).round() as u8),
+        );
+    }
+}
+
+/// How long a picture takes to fade in or out, in seconds.
+pub const FADE_SECONDS: f64 = 0.35;
+
+/// What the page should show right now.
+pub enum Wanted {
+    /// This picture.
+    Image(Layer),
+    /// A picture that is still loading: keep showing what is there.
+    Loading,
+    /// No picture.
+    Nothing,
+}
+
+/// Fades between background pictures: a new picture fades in over the old one,
+/// and a page without picture fades the old one out, instead of switching
+/// abruptly.
+pub struct Fader {
+    current: Option<Layer>,
+    previous: Option<Layer>,
+    started: f64,
+}
+
+impl Default for Fader {
+    fn default() -> Self {
+        Self {
+            current: None,
+            previous: None,
+            // Long ago, so that the first picture is simply there.
+            started: f64::NEG_INFINITY,
+        }
+    }
+}
+
+fn smoothstep(t: f64) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+impl Fader {
+    /// How far the fade has come, 0 to 1 (eased).
+    fn progress(&self, now: f64) -> f32 {
+        smoothstep((now - self.started) / FADE_SECONDS)
+    }
+
+    /// Tells the fader what the page wants to show at time `now` (seconds).
+    pub fn update(&mut self, now: f64, wanted: Wanted) {
+        if self.previous.is_some() && self.progress(now) >= 1.0 {
+            self.previous = None;
+        }
+        match wanted {
+            Wanted::Loading => {}
+            Wanted::Image(layer) => {
+                if self.current.as_ref().is_some_and(|c| c.same_as(&layer)) {
+                    return;
+                }
+                self.previous = self.current.replace(layer);
+                self.started = now;
+            }
+            Wanted::Nothing => {
+                if self.current.is_some() {
+                    self.previous = self.current.take();
+                    self.started = now;
+                }
+            }
+        }
+    }
+
+    /// Whether something is fading (so the window has to keep redrawing).
+    pub fn is_fading(&self, now: f64) -> bool {
+        self.progress(now) < 1.0 && (self.previous.is_some() || self.current.is_some())
+    }
+
+    /// The layers to draw at time `now`, bottom first, with their opacity.
+    pub fn layers(&self, now: f64) -> Vec<(&Layer, f32)> {
+        let progress = self.progress(now);
+        let mut layers = Vec::new();
+        if let Some(previous) = &self.previous {
+            // Under a new picture the old one stays fully visible, which makes
+            // a true crossfade; with nothing to replace it, it fades away.
+            let alpha = if self.current.is_some() {
+                1.0
+            } else {
+                1.0 - progress
+            };
+            layers.push((previous, alpha));
+        }
+        if let Some(current) = &self.current {
+            layers.push((current, progress));
+        }
+        layers
     }
 }
 
@@ -117,61 +244,134 @@ enum State {
     Failed(String),
 }
 
+/// Where a picture stands.
+pub enum Lookup {
+    Ready(TextureHandle),
+    Loading,
+    Failed,
+}
+
+/// One picture file to decode once and turn into one or more blur variants.
+struct Job {
+    path: PathBuf,
+    variants: Vec<(Key, f32)>,
+}
+
 type Loaded = (Key, Result<ColorImage, String>);
 
-/// Loads background images in the background and keeps the finished textures.
+/// Loads background images on one worker thread and keeps the finished
+/// textures. The worker takes the jobs in order, so what the page shows now is
+/// loaded before what is only fetched ahead of time.
 pub struct BackgroundCache {
     states: HashMap<Key, State>,
-    sender: Sender<Loaded>,
-    receiver: Receiver<Loaded>,
+    jobs: Option<Sender<Job>>,
+    results_in: Sender<Loaded>,
+    results: Receiver<Loaded>,
 }
 
 impl Default for BackgroundCache {
     fn default() -> Self {
-        let (sender, receiver) = channel();
+        let (results_in, results) = channel();
         Self {
             states: HashMap::new(),
-            sender,
-            receiver,
+            jobs: None,
+            results_in,
+            results,
         }
     }
 }
 
 impl BackgroundCache {
-    /// The texture for `background`, or `None` while it is still loading (or
-    /// failed). The first call starts loading it.
-    pub fn get(&mut self, ctx: &egui::Context, background: &Background) -> Option<TextureHandle> {
+    /// Where `background` stands. The first call starts loading it.
+    pub fn lookup(&mut self, ctx: &egui::Context, background: &Background) -> Lookup {
         self.collect_finished(ctx);
 
         let key = Key::of(background);
         match self.states.get(&key) {
-            Some(State::Ready(texture)) => return Some(texture.clone()),
-            Some(State::Loading | State::Failed(_)) => return None,
+            Some(State::Ready(texture)) => return Lookup::Ready(texture.clone()),
+            Some(State::Loading) => return Lookup::Loading,
+            Some(State::Failed(_)) => return Lookup::Failed,
             None => {}
         }
+        self.start(ctx, std::slice::from_ref(background));
+        Lookup::Loading
+    }
 
-        if self.states.len() >= MAX_CACHED {
-            // Drop pictures nobody asked for lately; keep the ones in progress.
-            self.states
-                .retain(|_, state| matches!(state, State::Loading));
+    /// Starts loading pictures that will probably be needed soon (the other
+    /// pages of the theme), so they are there when the user gets to them. Does
+    /// nothing for pictures that are already loaded or on their way.
+    pub fn prefetch(&mut self, ctx: &egui::Context, backgrounds: &[Background]) {
+        self.start(ctx, backgrounds);
+    }
+
+    /// Queues `backgrounds` that are not known yet. Variants of the same file
+    /// share one job, so the file is only decoded once.
+    /// Returns how many files were queued.
+    fn start(&mut self, ctx: &egui::Context, backgrounds: &[Background]) -> usize {
+        let mut jobs: Vec<Job> = Vec::new();
+        for background in backgrounds {
+            let key = Key::of(background);
+            if self.states.contains_key(&key) {
+                continue;
+            }
+            if self.states.len() >= MAX_CACHED {
+                // Drop pictures nobody asked for lately; keep the ones in progress.
+                self.states
+                    .retain(|_, state| matches!(state, State::Loading));
+            }
+            self.states.insert(key.clone(), State::Loading);
+            let variant = (key, background.blur);
+            match jobs.iter_mut().find(|job| {
+                job.path == background.image && job.variants[0].0.stamp == variant.0.stamp
+            }) {
+                Some(job) => job.variants.push(variant),
+                None => jobs.push(Job {
+                    path: background.image.clone(),
+                    variants: vec![variant],
+                }),
+            }
         }
-        self.states.insert(key.clone(), State::Loading);
+        let queued = jobs.len();
+        for job in jobs {
+            let sender = self.worker(ctx);
+            // The worker only stops when the cache is gone.
+            let _ = sender.send(job);
+        }
+        queued
+    }
 
-        let background = background.clone();
-        let sender = self.sender.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result = load_image(&background);
-            // The app may be gone already; nothing to do then.
-            let _ = sender.send((key, result));
-            ctx.request_repaint();
-        });
-        None
+    /// The channel to the worker thread, which is started on first use.
+    fn worker(&mut self, ctx: &egui::Context) -> &Sender<Job> {
+        self.jobs.get_or_insert_with(|| {
+            let (jobs, queue) = channel::<Job>();
+            let results = self.results_in.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                // Ends when the cache (the sending side) is dropped.
+                while let Ok(job) = queue.recv() {
+                    match decode(&job.path) {
+                        Ok(image) => {
+                            for (key, blur) in job.variants {
+                                let _ = results.send((key, Ok(process(&image, blur))));
+                                ctx.request_repaint();
+                            }
+                        }
+                        Err(reason) => {
+                            for (key, _) in job.variants {
+                                let _ = results.send((key, Err(reason.clone())));
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            });
+            jobs
+        })
     }
 
     /// Turns pictures that finished loading into textures.
     fn collect_finished(&mut self, ctx: &egui::Context) {
-        while let Ok((key, result)) = self.receiver.try_recv() {
+        while let Ok((key, result)) = self.results.try_recv() {
             let state = match result {
                 Ok(image) => {
                     let name = key.path.display().to_string();
@@ -248,6 +448,18 @@ mod tests {
             blur,
             dim: 0.0,
             stamp: None,
+        }
+    }
+
+    /// The texture of `background` if it has finished loading.
+    fn get(
+        cache: &mut BackgroundCache,
+        ctx: &egui::Context,
+        background: &Background,
+    ) -> Option<TextureHandle> {
+        match cache.lookup(ctx, background) {
+            Lookup::Ready(texture) => Some(texture),
+            _ => None,
         }
     }
 
@@ -356,12 +568,12 @@ mod tests {
         let bad = background(dir.join("missing.png"), 0.0);
 
         // The first request only starts the work.
-        assert!(cache.get(&ctx, &good).is_none());
-        assert!(cache.get(&ctx, &bad).is_none());
+        assert!(get(&mut cache, &ctx, &good).is_none());
+        assert!(get(&mut cache, &ctx, &bad).is_none());
 
         let started = Instant::now();
         let texture = loop {
-            if let Some(texture) = cache.get(&ctx, &good) {
+            if let Some(texture) = get(&mut cache, &ctx, &good) {
                 break texture;
             }
             assert!(started.elapsed() < Duration::from_secs(10), "took too long");
@@ -372,18 +584,19 @@ mod tests {
         while cache.is_loading() {
             assert!(started.elapsed() < Duration::from_secs(10), "took too long");
             std::thread::sleep(Duration::from_millis(10));
-            cache.get(&ctx, &good);
+            get(&mut cache, &ctx, &good);
         }
-        assert!(cache.get(&ctx, &bad).is_none());
+        assert!(get(&mut cache, &ctx, &bad).is_none());
         let errors = cache.errors();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].starts_with("missing.png: "), "{errors:?}");
 
         // Another blur is another picture; the same request is reused.
         let before = cache.states.len();
-        cache.get(&ctx, &good);
+        get(&mut cache, &ctx, &good);
         assert_eq!(cache.states.len(), before);
-        cache.get(
+        get(
+            &mut cache,
             &ctx,
             &Background {
                 blur: 5.0,
@@ -411,8 +624,8 @@ mod tests {
             stamp: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(60)),
             ..old.clone()
         };
-        cache.get(&ctx, &old);
-        cache.get(&ctx, &new);
+        get(&mut cache, &ctx, &old);
+        get(&mut cache, &ctx, &new);
         assert_eq!(
             cache.states.len(),
             2,
@@ -444,5 +657,160 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+    /// Prints how long the example pictures take to load. Run with
+    /// `cargo test timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn timing() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/themes");
+        for file in ["xp-bliss.jpg", "frutiger-aero-bg.jpg"] {
+            for blur in [0.0, 3.0, 14.0] {
+                let started = Instant::now();
+                load_image(&background(dir.join(file), blur)).unwrap();
+                println!("{file} blur {blur}: {:?}", started.elapsed());
+            }
+        }
+    }
+    fn layer(ctx: &egui::Context, name: &str, dim: f32) -> Layer {
+        Layer {
+            texture: ctx.load_texture(
+                name,
+                ColorImage::filled([2, 2], Color32::WHITE),
+                TextureOptions::LINEAR,
+            ),
+            dim,
+        }
+    }
+
+    fn alphas(fader: &Fader, now: f64) -> Vec<f32> {
+        fader
+            .layers(now)
+            .into_iter()
+            .map(|(_, alpha)| alpha)
+            .collect()
+    }
+
+    #[test]
+    fn the_first_picture_fades_in_from_the_page_color() {
+        let ctx = egui::Context::default();
+        let mut fader = Fader::default();
+        assert!(alphas(&fader, 0.0).is_empty());
+        assert!(!fader.is_fading(0.0));
+
+        fader.update(10.0, Wanted::Image(layer(&ctx, "a", 0.0)));
+        assert_eq!(alphas(&fader, 10.0), [0.0]);
+        let middle = alphas(&fader, 10.0 + FADE_SECONDS / 2.0)[0];
+        assert!(middle > 0.3 && middle < 0.7, "{middle}");
+        assert!(fader.is_fading(10.1));
+        // Done: fully there and no more redrawing needed.
+        assert_eq!(alphas(&fader, 10.0 + FADE_SECONDS), [1.0]);
+        assert!(!fader.is_fading(10.0 + FADE_SECONDS));
+    }
+
+    #[test]
+    fn a_new_picture_crossfades_over_the_old_one() {
+        let ctx = egui::Context::default();
+        let mut fader = Fader::default();
+        fader.update(0.0, Wanted::Image(layer(&ctx, "a", 0.0)));
+        fader.update(5.0, Wanted::Image(layer(&ctx, "b", 0.0)));
+
+        // The old picture stays at full strength underneath while the new one
+        // comes in on top: no dip to the page color in the middle.
+        for step in 0..=10 {
+            let now = 5.0 + FADE_SECONDS * step as f64 / 10.0;
+            let layers = alphas(&fader, now);
+            assert_eq!(layers.len(), 2, "both pictures during the fade");
+            assert_eq!(layers[0], 1.0);
+        }
+        let mut last = 0.0;
+        for step in 0..=10 {
+            let alpha = alphas(&fader, 5.0 + FADE_SECONDS * step as f64 / 10.0)[1];
+            assert!(alpha >= last);
+            last = alpha;
+        }
+        // After the fade the old picture is dropped.
+        fader.update(6.0, Wanted::Loading);
+        assert_eq!(alphas(&fader, 6.0), [1.0]);
+    }
+
+    #[test]
+    fn a_picture_that_is_still_loading_keeps_the_old_one_on_screen() {
+        let ctx = egui::Context::default();
+        let mut fader = Fader::default();
+        fader.update(0.0, Wanted::Image(layer(&ctx, "a", 0.0)));
+        fader.update(5.0, Wanted::Loading);
+        fader.update(6.0, Wanted::Loading);
+        assert_eq!(alphas(&fader, 6.0), [1.0], "no flash of the page color");
+    }
+
+    #[test]
+    fn a_page_without_a_picture_fades_the_old_one_out() {
+        let ctx = egui::Context::default();
+        let mut fader = Fader::default();
+        fader.update(0.0, Wanted::Image(layer(&ctx, "a", 0.0)));
+        fader.update(5.0, Wanted::Nothing);
+        assert_eq!(alphas(&fader, 5.0), [1.0]);
+        let middle = alphas(&fader, 5.0 + FADE_SECONDS / 2.0)[0];
+        assert!(middle > 0.3 && middle < 0.7, "{middle}");
+        assert!(fader.is_fading(5.1));
+        fader.update(5.0 + FADE_SECONDS, Wanted::Nothing);
+        assert!(alphas(&fader, 6.0).is_empty());
+        // Nothing to fade at all: nothing happens.
+        fader.update(7.0, Wanted::Nothing);
+        assert!(!fader.is_fading(7.0));
+    }
+
+    #[test]
+    fn asking_for_the_same_picture_again_does_not_restart_the_fade() {
+        let ctx = egui::Context::default();
+        let mut fader = Fader::default();
+        let a = layer(&ctx, "a", 0.3);
+        fader.update(0.0, Wanted::Image(a.clone()));
+        fader.update(0.1, Wanted::Image(a.clone()));
+        assert_eq!(alphas(&fader, FADE_SECONDS), [1.0]);
+        // The same picture with another dim is another look: it crossfades.
+        fader.update(2.0, Wanted::Image(Layer { dim: 0.6, ..a }));
+        assert_eq!(alphas(&fader, 2.0).len(), 2);
+    }
+
+    #[test]
+    fn prefetching_decodes_each_file_once_for_all_its_blurs() {
+        let dir = temp_dir("prefetch");
+        let ctx = egui::Context::default();
+        let mut cache = BackgroundCache::default();
+        let a = write_test_image(&dir, "a.png");
+        let b = write_test_image(&dir, "b.png");
+        let wanted = [
+            background(a.clone(), 0.0),
+            background(a.clone(), 5.0),
+            background(a.clone(), 20.0),
+            background(b.clone(), 0.0),
+        ];
+
+        // Four pictures, but only two files to decode.
+        assert_eq!(cache.start(&ctx, &wanted), 2);
+        // Asking again, or asking for one of them, queues nothing.
+        assert_eq!(cache.start(&ctx, &wanted), 0);
+        assert!(matches!(
+            cache.lookup(&ctx, &wanted[1]),
+            Lookup::Loading | Lookup::Ready(_)
+        ));
+
+        let started = Instant::now();
+        while cache.is_loading() {
+            assert!(started.elapsed() < Duration::from_secs(10), "took too long");
+            std::thread::sleep(Duration::from_millis(10));
+            cache.collect_finished(&ctx);
+        }
+        for background in &wanted {
+            assert!(
+                matches!(cache.lookup(&ctx, background), Lookup::Ready(_)),
+                "{:?} blur {}",
+                background.image,
+                background.blur
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

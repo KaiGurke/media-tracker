@@ -244,8 +244,14 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
             style.bottom,
         )));
         // Glossy themes put a highlight over the gradient.
-        if let Some(gloss) = theme::gloss(ui.ctx()) {
-            gloss::paint(painter, rect, CORNER_RADIUS, gloss, 0.65 + 0.35 * strength);
+        if let Some((gloss, amount)) = theme::gloss(ui.ctx()) {
+            gloss::paint(
+                painter,
+                rect,
+                CORNER_RADIUS,
+                gloss,
+                (0.65 + 0.35 * strength) * amount,
+            );
         }
         painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
 
@@ -331,8 +337,14 @@ pub fn accent_icon_button(
             style.top,
             style.bottom,
         )));
-        if let Some(gloss) = theme::gloss(ui.ctx()) {
-            gloss::paint(painter, rect, CORNER_RADIUS, gloss, 0.65 + 0.35 * strength);
+        if let Some((gloss, amount)) = theme::gloss(ui.ctx()) {
+            gloss::paint(
+                painter,
+                rect,
+                CORNER_RADIUS,
+                gloss,
+                (0.65 + 0.35 * strength) * amount,
+            );
         }
         painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
         painter.text(

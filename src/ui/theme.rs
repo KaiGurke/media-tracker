@@ -73,30 +73,165 @@ pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
             ctx.set_theme(egui::ThemePreference::System);
             ctx.data_mut(|d| {
                 d.insert_temp(accent_end_id(), None::<Color32>);
-                d.insert_temp(gloss_id(), None::<GlossStyle>);
+                d.insert_temp(gloss_id(), None::<(GlossStyle, f32)>);
             });
         }
-        Some(theme) => {
-            let (which, preference) = if theme.dark {
-                (egui::Theme::Dark, egui::ThemePreference::Dark)
-            } else {
-                (egui::Theme::Light, egui::ThemePreference::Light)
-            };
-            ctx.set_visuals_of(which, visuals_for(&theme));
-            ctx.set_theme(preference);
-            let end = color(theme.accent_end);
-            ctx.data_mut(|d| {
-                d.insert_temp(accent_end_id(), Some(end));
-                d.insert_temp(gloss_id(), theme.gloss);
-            });
-        }
+        Some(theme) => apply_look(ctx, &theme, theme.gloss.map(|style| (style, 1.0))),
     }
 }
 
-/// The glossy-button style of the active theme; `None` for flat buttons (and
-/// for the system theme).
-pub fn gloss(ctx: &egui::Context) -> Option<GlossStyle> {
-    ctx.data(|d| d.get_temp::<Option<GlossStyle>>(gloss_id()).flatten())
+/// Makes `ctx` draw with `theme`'s colors and the given gloss (style and how
+/// strong it is, 0 to 1), whatever `theme.gloss` says. Used while one theme
+/// changes into another.
+fn apply_look(ctx: &egui::Context, theme: &Theme, gloss: Option<(GlossStyle, f32)>) {
+    let (which, preference) = if theme.dark {
+        (egui::Theme::Dark, egui::ThemePreference::Dark)
+    } else {
+        (egui::Theme::Light, egui::ThemePreference::Light)
+    };
+    ctx.set_visuals_of(which, visuals_for(theme));
+    ctx.set_theme(preference);
+    let end = color(theme.accent_end);
+    ctx.data_mut(|d| {
+        d.insert_temp(accent_end_id(), Some(end));
+        d.insert_temp(gloss_id(), gloss);
+    });
+}
+
+/// The glossy-button style of the active theme and how strong it currently is
+/// (0 to 1, less than 1 while a theme fades in or out); `None` for flat buttons
+/// (and for the system theme).
+pub fn gloss(ctx: &egui::Context) -> Option<(GlossStyle, f32)> {
+    ctx.data(|d| {
+        d.get_temp::<Option<(GlossStyle, f32)>>(gloss_id())
+            .flatten()
+    })
+}
+
+/// Page background: a bit darker than the navigation panel, which keeps the
+/// theme's regular `panel_fill`. Works for both dark and light themes.
+pub fn page_background(visuals: &egui::Visuals) -> Color32 {
+    let factor = if visuals.dark_mode { 0.6 } else { 0.92 };
+    let base = visuals.panel_fill;
+    let darken = |channel: u8| (channel as f32 * factor).round() as u8;
+    Color32::from_rgb(darken(base.r()), darken(base.g()), darken(base.b()))
+}
+
+/// What the system theme looks like (following the OS light/dark setting) as a
+/// concrete [`Theme`], so another theme can change into it and out of it.
+pub fn system_look(ctx: &egui::Context) -> Theme {
+    let dark = ctx.system_theme() != Some(egui::Theme::Light);
+    let visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+    let accent = visuals.selection.bg_fill;
+    Theme {
+        dark,
+        panel: rgb(visuals.panel_fill),
+        page: rgb(page_background(&visuals)),
+        text: rgb(visuals.text_color()),
+        accent: rgb(accent),
+        accent_end: rgb(derived_accent_end(accent)),
+        gloss: None,
+    }
+}
+
+/// How long a theme takes to change into another, in seconds.
+pub const TRANSITION_SECONDS: f64 = 0.35;
+
+fn ease(t: f64) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// The colors between `a` and `b`; `t` is 0 (`a`) to 1 (`b`). Things that cannot
+/// be blended (dark or light base) switch halfway.
+pub fn blend(a: &Theme, b: &Theme, t: f32) -> Theme {
+    let mix = |x: [u8; 3], y: [u8; 3]| {
+        let channel = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        [
+            channel(x[0], y[0]),
+            channel(x[1], y[1]),
+            channel(x[2], y[2]),
+        ]
+    };
+    let later = t >= 0.5;
+    Theme {
+        dark: if later { b.dark } else { a.dark },
+        panel: mix(a.panel, b.panel),
+        page: mix(a.page, b.page),
+        text: mix(a.text, b.text),
+        accent: mix(a.accent, b.accent),
+        accent_end: mix(a.accent_end, b.accent_end),
+        gloss: if later { b.gloss } else { a.gloss },
+    }
+}
+
+/// The gloss between two themes: it fades in, fades out, or (between two
+/// different styles) the old one fades out before the new one fades in.
+pub fn gloss_between(
+    from: Option<GlossStyle>,
+    to: Option<GlossStyle>,
+    t: f32,
+) -> Option<(GlossStyle, f32)> {
+    let shown = match (from, to) {
+        (None, None) => None,
+        (Some(a), None) => Some((a, 1.0 - t)),
+        (None, Some(b)) => Some((b, t)),
+        (Some(a), Some(b)) if a == b => Some((a, 1.0)),
+        (Some(a), Some(_)) if t < 0.5 => Some((a, 1.0 - 2.0 * t)),
+        (Some(_), Some(b)) => Some((b, 2.0 * t - 1.0)),
+    };
+    shown.filter(|(_, strength)| *strength > 0.0)
+}
+
+/// One theme changing into another over [`TRANSITION_SECONDS`].
+#[derive(Clone, Copy, Debug)]
+pub struct Transition {
+    from: Theme,
+    to: Theme,
+    /// What to apply for good when it is over (`None` is the system theme).
+    target: Option<Theme>,
+    started: f64,
+}
+
+impl Transition {
+    /// Starts changing from `from` (what is on screen now) to `target` at time
+    /// `now` (seconds). `to` is `target` as colors; for the system theme that
+    /// is its [`system_look`].
+    pub fn new(from: Theme, target: Option<Theme>, to: Theme, now: f64) -> Self {
+        Self {
+            from,
+            to,
+            target,
+            started: now,
+        }
+    }
+
+    pub fn is_over(&self, now: f64) -> bool {
+        // A hair of slack, so adding the duration to the start counts as over.
+        now - self.started >= TRANSITION_SECONDS - 1e-9
+    }
+
+    /// Shows the theme at time `now` (or, once over, the final theme).
+    /// Returns what is on screen.
+    pub fn apply(&self, ctx: &egui::Context, now: f64) -> Theme {
+        if self.is_over(now) {
+            apply(ctx, self.target);
+            return self.to;
+        }
+        let t = ease((now - self.started) / TRANSITION_SECONDS);
+        let theme = blend(&self.from, &self.to, t);
+        apply_look(
+            ctx,
+            &theme,
+            gloss_between(self.from.gloss, self.to.gloss, t),
+        );
+        theme
+    }
 }
 
 /// Accent gradient end color, if a custom theme is active.
@@ -192,5 +327,134 @@ mod tests {
                 "the gradient ends in blue, not purple"
             );
         }
+    }
+    fn custom(panel: [u8; 3], gloss: Option<GlossStyle>) -> Theme {
+        Theme {
+            panel,
+            gloss,
+            ..Theme::dark()
+        }
+    }
+
+    #[test]
+    fn blending_themes_moves_every_color_from_one_to_the_other() {
+        let a = Theme::dark();
+        let b = Theme::light();
+        assert_eq!(blend(&a, &b, 0.0), a);
+        assert_eq!(blend(&a, &b, 1.0), b);
+        let middle = blend(&a, &b, 0.5);
+        for (m, (x, y)) in [
+            (middle.panel, (a.panel, b.panel)),
+            (middle.page, (a.page, b.page)),
+            (middle.text, (a.text, b.text)),
+            (middle.accent, (a.accent, b.accent)),
+            (middle.accent_end, (a.accent_end, b.accent_end)),
+        ] {
+            for channel in 0..3 {
+                let (lo, hi) = (x[channel].min(y[channel]), x[channel].max(y[channel]));
+                assert!(
+                    (lo..=hi).contains(&m[channel]),
+                    "{m:?} between {x:?} and {y:?}"
+                );
+            }
+        }
+        // The dark/light base cannot be blended: it switches halfway.
+        assert!(blend(&a, &b, 0.49).dark && !blend(&a, &b, 0.5).dark);
+    }
+
+    #[test]
+    fn gloss_fades_in_out_or_hands_over_between_styles() {
+        use GlossStyle::{Aqua, Glass};
+        assert_eq!(gloss_between(None, None, 0.5), None);
+        assert_eq!(
+            gloss_between(Some(Aqua), Some(Aqua), 0.3),
+            Some((Aqua, 1.0))
+        );
+        assert_eq!(gloss_between(None, Some(Aqua), 0.25), Some((Aqua, 0.25)));
+        assert_eq!(gloss_between(Some(Aqua), None, 0.25), Some((Aqua, 0.75)));
+        // Gone at the end of a fade-out and at the start of a fade-in.
+        assert_eq!(gloss_between(Some(Aqua), None, 1.0), None);
+        assert_eq!(gloss_between(None, Some(Aqua), 0.0), None);
+        // Another style: the old one fades out, then the new one fades in.
+        assert_eq!(
+            gloss_between(Some(Aqua), Some(Glass), 0.25),
+            Some((Aqua, 0.5))
+        );
+        assert_eq!(gloss_between(Some(Aqua), Some(Glass), 0.5), None);
+        assert_eq!(
+            gloss_between(Some(Aqua), Some(Glass), 0.75),
+            Some((Glass, 0.5))
+        );
+    }
+
+    #[test]
+    fn the_system_look_matches_the_system_visuals() {
+        let ctx = egui::Context::default();
+        let look = system_look(&ctx);
+        // Without an OS setting to ask, it is dark.
+        assert!(look.dark);
+        let visuals = egui::Visuals::dark();
+        assert_eq!(color(look.panel), visuals.panel_fill);
+        assert_eq!(color(look.page), page_background(&visuals));
+        assert_eq!(color(look.accent), visuals.selection.bg_fill);
+        assert_eq!(
+            color(look.accent_end),
+            derived_accent_end(visuals.selection.bg_fill)
+        );
+        assert_eq!(look.gloss, None);
+    }
+
+    #[test]
+    fn a_transition_runs_from_the_old_theme_to_the_new_one_and_then_settles() {
+        let ctx = egui::Context::default();
+        let from = custom([10, 10, 10], None);
+        let to = custom([210, 110, 60], Some(GlossStyle::Aqua));
+        let transition = Transition::new(from, Some(to), to, 100.0);
+        let panel = |ctx: &egui::Context| ctx.global_style().visuals.panel_fill;
+
+        // The start looks like the old theme, no gloss yet.
+        assert_eq!(transition.apply(&ctx, 100.0).panel, [10, 10, 10]);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        assert_eq!(panel(&ctx), Color32::from_rgb(10, 10, 10));
+        assert_eq!(gloss(&ctx), None);
+
+        // Partway, the colors are in between and the gloss is fading in.
+        let middle = transition.apply(&ctx, 100.0 + TRANSITION_SECONDS / 2.0);
+        assert!(middle.panel[0] > 10 && middle.panel[0] < 210, "{middle:?}");
+        let (style, strength) = gloss(&ctx).expect("the gloss is fading in");
+        assert_eq!(style, GlossStyle::Aqua);
+        assert!(strength > 0.0 && strength < 1.0, "{strength}");
+        assert!(!transition.is_over(100.0 + TRANSITION_SECONDS / 2.0));
+
+        // Colors only move one way (no flicker back and forth).
+        let mut last = 0;
+        for step in 0..=20 {
+            let now = 100.0 + TRANSITION_SECONDS * step as f64 / 20.0;
+            let red = transition.apply(&ctx, now).panel[0];
+            assert!(red >= last, "step {step}: {red} after {last}");
+            last = red;
+        }
+
+        // At the end it is exactly the new theme, applied for good.
+        let end = 100.0 + TRANSITION_SECONDS;
+        assert!(transition.is_over(end));
+        assert_eq!(transition.apply(&ctx, end), to);
+        assert_eq!(gloss(&ctx), Some((GlossStyle::Aqua, 1.0)));
+        assert_eq!(panel(&ctx), Color32::from_rgb(210, 110, 60));
+    }
+
+    #[test]
+    fn a_transition_to_the_system_theme_hands_back_to_the_system_at_the_end() {
+        let ctx = egui::Context::default();
+        let custom_theme = custom([10, 10, 10], Some(GlossStyle::Glass));
+        let system = system_look(&ctx);
+        let transition = Transition::new(custom_theme, None, system, 0.0);
+        transition.apply(&ctx, TRANSITION_SECONDS / 2.0);
+        assert!(accent_end(&ctx).is_some(), "still a custom look partway");
+        transition.apply(&ctx, TRANSITION_SECONDS);
+        assert_eq!(accent_end(&ctx), None, "the system theme has no end color");
+        assert_eq!(gloss(&ctx), None);
     }
 }

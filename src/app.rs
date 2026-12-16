@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align2, Color32, Order, Sense};
 
-use crate::background::{self, BackgroundCache};
+use crate::background::{self, BackgroundCache, Fader, Layer, Lookup, Wanted};
 use crate::game_info::{self, GameInfo};
 use crate::i18n::{self, t, ProgressKind, Text};
 use crate::models::{
@@ -13,7 +13,7 @@ use crate::models::{
 };
 use crate::themes::{self, ThemeLibrary};
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme;
+use crate::ui::theme::{self, page_background};
 use crate::{storage, ui};
 
 /// Upper limits for the season/episode (volume/chapter) inputs in the dialog.
@@ -22,15 +22,6 @@ const MAX_ITEMS: u32 = 9999;
 /// Episode/chapter count given to a newly added season/volume when there is
 /// nothing to copy.
 const DEFAULT_ITEMS: u32 = 12;
-
-/// Page background: a bit darker than the navigation panel, which keeps the
-/// theme's regular `panel_fill`. Works for both dark and light themes.
-fn page_background(visuals: &egui::Visuals) -> Color32 {
-    let factor = if visuals.dark_mode { 0.6 } else { 0.92 };
-    let base = visuals.panel_fill;
-    let darken = |channel: u8| (channel as f32 * factor).round() as u8;
-    Color32::from_rgb(darken(base.r()), darken(base.g()), darken(base.b()))
-}
 
 /// Adds the comma-separated tags in `input` to `tags`. Blank entries and
 /// duplicates (ignoring case) are skipped, and a leading `#` is dropped.
@@ -77,6 +68,15 @@ pub struct MediaTrackerApp {
     themes_checked_on_settings: bool,
     /// Background images of the active theme, loaded on demand.
     backgrounds: BackgroundCache,
+    /// Fades between background pictures when the page or the theme changes.
+    fader: Fader,
+    /// The pictures of every page of the active theme were queued for loading.
+    prefetched: bool,
+    /// The theme that is on screen now, as colors (partway while a theme changes
+    /// into another). `None` until the first theme was applied.
+    shown_theme: Option<Theme>,
+    /// A theme changing into another, if one is.
+    theme_transition: Option<theme::Transition>,
     /// The user is typing in a settings text box.
     settings_text_focus: bool,
     /// Last failure to open an entry's file (dismissable).
@@ -316,6 +316,10 @@ impl MediaTrackerApp {
             window_focused: true,
             themes_checked_on_settings: false,
             backgrounds: BackgroundCache::default(),
+            fader: Fader::default(),
+            prefetched: false,
+            shown_theme: None,
+            theme_transition: None,
             settings_text_focus: false,
             open_error: None,
             dialog_open: false,
@@ -353,35 +357,47 @@ impl eframe::App for MediaTrackerApp {
             self.themes_checked_on_settings = false;
         }
 
-        if self.theme_dirty {
-            self.theme_dirty = false;
-            theme::apply(ui.ctx(), self.active_theme());
-        }
+        let now = ui.ctx().input(|i| i.time);
+        self.update_theme(ui.ctx(), now);
         let lang = self.settings.language;
 
         // Left navigation
         ui::show_nav(ui, &mut self.current_view, &self.entries, lang);
 
         // Main content
-        let background = match self.active_theme() {
-            Some(theme) => Color32::from_rgb(theme.page[0], theme.page[1], theme.page[2]),
-            None => page_background(ui.visuals()),
+        let page_color = |rgb: [u8; 3]| Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let background = match (
+            &self.theme_transition,
+            self.shown_theme,
+            self.active_theme(),
+        ) {
+            // While a theme changes into another, the page color changes too.
+            (Some(_), Some(shown), _) => page_color(shown.page),
+            (_, _, Some(theme)) => page_color(theme.page),
+            _ => page_background(ui.visuals()),
         };
         // A theme's background image goes behind the pages only. It is laid out
         // over the whole window and cut to the page area, so it continues
         // behind the navigation bar, which is drawn first and stays plain.
         let page_rect = ui.available_rect_before_wrap();
-        let image = self.page_background_image(ui.ctx());
-        if let Some((texture, dim)) = &image {
+        let wanted = self.wanted_background(ui.ctx());
+        self.fader.update(now, wanted);
+        let layers = self.fader.layers(now);
+        if !layers.is_empty() {
             let window = ui.ctx().content_rect();
             ui.painter().rect_filled(page_rect, 0.0, background);
-            background::paint(ui.painter(), page_rect, window, texture, *dim);
+            for (layer, alpha) in layers {
+                background::paint(ui.painter(), page_rect, window, layer, alpha);
+            }
         }
-        // With an image the panel itself must not paint over it.
-        let fill = if image.is_some() {
-            Color32::TRANSPARENT
-        } else {
+        if self.fader.is_fading(now) {
+            ui.ctx().request_repaint();
+        }
+        // With a picture the panel itself must not paint over it.
+        let fill = if self.fader.layers(now).is_empty() {
             background
+        } else {
+            Color32::TRANSPARENT
         };
         let page_frame = egui::Frame::central_panel(ui.style()).fill(fill);
         egui::CentralPanel::default()
@@ -482,30 +498,84 @@ impl MediaTrackerApp {
         self.settings.active_theme(&self.themes.themes)
     }
 
-    /// The background image of the current page and how much to dim it, once it
-    /// has loaded. `None` for themes without an image for this page.
-    fn page_background_image(&mut self, ctx: &egui::Context) -> Option<(egui::TextureHandle, f32)> {
+    /// Puts the active theme on screen: at once the first time, then by
+    /// changing smoothly from the theme that was shown. Call once per frame
+    /// with the time in seconds.
+    fn update_theme(&mut self, ctx: &egui::Context, now: f64) {
+        if self.theme_dirty {
+            self.theme_dirty = false;
+            self.prefetched = false;
+            let target = self.active_theme();
+            let to = target.unwrap_or_else(|| theme::system_look(ctx));
+            match self.shown_theme {
+                Some(from) if from != to => {
+                    self.theme_transition = Some(theme::Transition::new(from, target, to, now));
+                }
+                _ => {
+                    // First theme, or nothing changes: no animation.
+                    self.theme_transition = None;
+                    theme::apply(ctx, target);
+                    self.shown_theme = Some(to);
+                }
+            }
+        }
+        if let Some(transition) = self.theme_transition {
+            self.shown_theme = Some(transition.apply(ctx, now));
+            if transition.is_over(now) {
+                self.theme_transition = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// What the current page should show behind it: its picture (once loaded),
+    /// "keep what is there" while the picture loads, or nothing.
+    fn wanted_background(&mut self, ctx: &egui::Context) -> Wanted {
         let ThemeChoice::File(id) = &self.settings.theme else {
-            return None;
+            return Wanted::Nothing;
         };
-        let wanted = self
-            .themes
-            .get(id)?
+        let Some(entry) = self.themes.get(id) else {
+            return Wanted::Nothing;
+        };
+
+        // Fetch the pictures of the other pages ahead of time.
+        if !self.prefetched {
+            self.prefetched = true;
+            let all: Vec<_> = themes::PAGE_KEYS
+                .iter()
+                .filter_map(|page| entry.backgrounds.for_page(page))
+                .collect();
+            self.backgrounds.prefetch(ctx, &all);
+        }
+
+        let Some(wanted) = entry
             .backgrounds
-            .for_page(themes::page_key(self.current_view))?;
-        let texture = self.backgrounds.get(ctx, &wanted)?;
-        Some((texture, wanted.dim))
+            .for_page(themes::page_key(self.current_view))
+        else {
+            return Wanted::Nothing;
+        };
+        match self.backgrounds.lookup(ctx, &wanted) {
+            Lookup::Ready(texture) => Wanted::Image(Layer {
+                texture,
+                dim: wanted.dim,
+            }),
+            Lookup::Loading => Wanted::Loading,
+            Lookup::Failed => Wanted::Nothing,
+        }
     }
 
     /// Reads the themes folder again and re-applies the active theme if its
     /// colors changed (or its file appeared or vanished).
     fn reload_themes(&mut self) {
         let before = self.active_theme();
-        self.themes = ThemeLibrary::load(&self.themes.dir);
+        self.themes = self.themes.reload();
         self.backgrounds.forget_failures();
         if self.active_theme() != before {
             self.theme_dirty = true;
         }
+        // Pictures may have been added or changed.
+        self.prefetched = false;
     }
 
     fn show_settings_page(&mut self, ui: &mut egui::Ui) {
@@ -1870,8 +1940,10 @@ mod tests {
         app: &mut MediaTrackerApp,
         screen: egui::Rect,
     ) -> Vec<egui::epaint::ClippedShape> {
+        // Every frame is a tenth of a second later, so animations move on.
         let input = egui::RawInput {
             screen_rect: Some(screen),
+            time: Some(ctx.cumulative_pass_nr() as f64 * 0.1),
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
@@ -1924,14 +1996,19 @@ mod tests {
 
         // The picture loads in the background; until then the page is plain.
         let started = std::time::Instant::now();
-        let shapes = loop {
+        loop {
             let shapes = draw_frame(&ctx, &mut app, window);
             if !picture_meshes(&shapes).is_empty() {
-                break shapes;
+                break;
             }
             assert!(started.elapsed().as_secs() < 10, "the picture never showed");
             std::thread::sleep(std::time::Duration::from_millis(20));
-        };
+        }
+        // It fades in; let that finish.
+        let mut shapes = Vec::new();
+        for _ in 0..6 {
+            shapes = draw_frame(&ctx, &mut app, window);
+        }
 
         let pictures = picture_meshes(&shapes);
         assert_eq!(pictures.len(), 1);
@@ -1979,7 +2056,10 @@ mod tests {
 
         // A page that turns the picture off shows the plain page color again.
         app.current_view = View::Settings;
-        let shapes = draw_frame(&ctx, &mut app, window);
+        // The picture fades out, which takes a few frames.
+        for _ in 0..6 {
+            shapes = draw_frame(&ctx, &mut app, window);
+        }
         assert!(picture_meshes(&shapes).is_empty());
         let plain = shapes.iter().any(|clipped| match &clipped.shape {
             egui::Shape::Rect(rect) => {
@@ -2090,5 +2170,152 @@ mod tests {
         assert!((search.top() - add.top()).abs() < 0.01);
         assert!((search.bottom() - add.bottom()).abs() < 0.01);
         assert!(!clicked);
+    }
+    /// The panel color egui currently draws with.
+    fn panel_color(ctx: &egui::Context) -> [u8; 3] {
+        let color = ctx.global_style().visuals.panel_fill;
+        [color.r(), color.g(), color.b()]
+    }
+
+    #[test]
+    fn switching_themes_changes_the_colors_smoothly() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("transition");
+
+        // The first theme is simply there, no animation at startup.
+        app.settings.theme = ThemeChoice::Dark;
+        draw_frame(&ctx, &mut app, window);
+        assert!(app.theme_transition.is_none());
+        assert_eq!(panel_color(&ctx), Theme::dark().panel);
+
+        // Switching to another theme starts at the old colors...
+        app.settings.theme = ThemeChoice::File("midnight".into());
+        app.theme_dirty = true;
+        draw_frame(&ctx, &mut app, window);
+        assert!(app.theme_transition.is_some());
+        assert_eq!(panel_color(&ctx), Theme::dark().panel);
+
+        // ...moves through colors in between, one step at a time...
+        let midnight = app.active_theme().unwrap().panel;
+        assert_ne!(midnight, Theme::dark().panel);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            draw_frame(&ctx, &mut app, window);
+            seen.push(panel_color(&ctx));
+        }
+        let blue = |color: [u8; 3]| color[2];
+        assert!(
+            seen.windows(2).all(|pair| blue(pair[0]) <= blue(pair[1])),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|color| *color != Theme::dark().panel && *color != midnight),
+            "some frames are in between: {seen:?}"
+        );
+
+        // ...and ends exactly on the new theme.
+        assert_eq!(*seen.last().unwrap(), midnight);
+        assert!(app.theme_transition.is_none());
+        assert_eq!(app.shown_theme, app.active_theme());
+    }
+
+    #[test]
+    fn the_window_keeps_redrawing_while_a_theme_changes_and_then_stops() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("transition-repaint");
+        app.settings.theme = ThemeChoice::Dark;
+        draw_frame(&ctx, &mut app, window);
+
+        let redraw_wanted = |app: &mut MediaTrackerApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                time: Some(ctx.cumulative_pass_nr() as f64 * 0.1),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+                == std::time::Duration::ZERO
+        };
+
+        app.settings.theme = ThemeChoice::Light;
+        app.theme_dirty = true;
+        assert!(redraw_wanted(&mut app), "the first step of the change");
+        assert!(redraw_wanted(&mut app), "and the next");
+        for _ in 0..6 {
+            redraw_wanted(&mut app);
+        }
+        assert!(app.theme_transition.is_none());
+        assert!(
+            !redraw_wanted(&mut app),
+            "nothing moves any more: no redraw needed"
+        );
+    }
+
+    #[test]
+    fn nothing_animates_when_the_theme_does_not_really_change() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("no-transition");
+        app.settings.theme = ThemeChoice::Dark;
+        draw_frame(&ctx, &mut app, window);
+
+        // For example after changing the language: same theme, marked dirty.
+        app.theme_dirty = true;
+        draw_frame(&ctx, &mut app, window);
+        assert!(app.theme_transition.is_none());
+
+        // The system theme looks the same as before when nothing else changed.
+        app.settings.theme = ThemeChoice::System;
+        app.theme_dirty = true;
+        draw_frame(&ctx, &mut app, window);
+        assert!(
+            app.theme_transition.is_some(),
+            "dark theme to system look is a change"
+        );
+        for _ in 0..6 {
+            draw_frame(&ctx, &mut app, window);
+        }
+        assert!(app.theme_transition.is_none());
+        app.theme_dirty = true;
+        draw_frame(&ctx, &mut app, window);
+        assert!(app.theme_transition.is_none());
+    }
+
+    #[test]
+    fn changing_the_theme_again_halfway_continues_from_what_is_on_screen() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("transition-interrupted");
+        app.settings.theme = ThemeChoice::Dark;
+        draw_frame(&ctx, &mut app, window);
+
+        app.settings.theme = ThemeChoice::Light;
+        app.theme_dirty = true;
+        for _ in 0..3 {
+            draw_frame(&ctx, &mut app, window);
+        }
+        let on_screen = panel_color(&ctx);
+        assert_ne!(on_screen, Theme::dark().panel);
+        assert_ne!(on_screen, Theme::light().panel);
+
+        // Turn back to Dark: no jump, it starts from the colors on screen.
+        app.settings.theme = ThemeChoice::Dark;
+        app.theme_dirty = true;
+        draw_frame(&ctx, &mut app, window);
+        assert_eq!(panel_color(&ctx), on_screen);
+        for _ in 0..6 {
+            draw_frame(&ctx, &mut app, window);
+        }
+        assert_eq!(panel_color(&ctx), Theme::dark().panel);
     }
 }
