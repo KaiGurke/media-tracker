@@ -53,9 +53,13 @@ A complete theme:
 | `author`      | no       | Free text. The app ignores it. |
 | `description` | no       | Free text. The app ignores it. |
 | `glossy`      | no       | `true` makes the navigation buttons and the add (+) button glossy, see [Glossy buttons](#glossy-buttons). Default: `false`. |
-| `gloss_style` | no       | The look of the gloss: `"aqua"`, `"glass"` or `"streak"`. Default: `"aqua"`. Only used when `glossy` is `true`. |
+| `gloss_style` | no       | The look of the gloss: `"aqua"`, `"glass"`, `"streak"`, `"orb"`, `"vista"` or `"visor"`. Default: `"aqua"`. Only used when `glossy` is `true`. |
+| `border_radius` | no     | How round the corners of the navigation buttons, the add button and the entry cards are, from `0` (square) to `50`, see [Border radius](#border-radius). Default: `8`. |
+| `button_color` | no      | The fill of buttons (Open, Edit, Delete, Add, Cancel, Choose file and so on), see [Button and dropdown colors](#button-and-dropdown-colors). Default: the `base` style's own. |
+| `dropdown_color` | no    | The fill of dropdowns (the Status, Category, Language and Theme pickers). Default: the same as the buttons. |
 | `background`  | no       | A picture behind the pages, see [Background pictures](#background-pictures). |
 | `page_backgrounds` | no  | Changes to the background for single pages, see [Different pictures per page](#different-pictures-per-page). |
+| `cards`       | no       | The background of the entry cards: color, gradient, opacity and blur, see [Entry cards](#entry-cards). Default: a solid card in the `panel` color. |
 
 ### Colors
 
@@ -91,12 +95,19 @@ The gloss is a translucent highlight drawn over the button's accent gradient, so
 | `aqua`   | A bright, rounded highlight over the upper half of the button and a soft glow along the bottom edge, like a drop of water (the classic Mac OS X look). |
 | `glass`  | The button is split at its middle: a lighter top half and a darker bottom half with a sharp edge between them, like a pane of glass (Windows Vista and 7). |
 | `streak` | Slanted bands of light sweeping across the button, like a reflection. |
+| `orb`    | A glass orb: a dark rim with a thin light ring inside it, a glossy cap over the top half whose lower edge curves down in the middle, and a bright glow rising from the bottom (the Windows 7 look). |
+| `vista`  | The same dark rim and light ring, with the straight, horizontal split of `glass`: lighter above the line, a little darker below it, and a soft glow at the bottom (the Windows Vista look). |
+| `visor`  | The same dark rim and light ring, with a cap that follows the top edge and whose lower edge runs low at both sides and rises in a smooth hump in the middle, like the brim of a visor, plus the glow at the bottom. |
 
 The highlight is a little weaker on buttons that are not selected, hovered or pressed. For the best effect pick an `accent` that is not too light, so the white highlight stands out.
 
+`orb`, `vista` and `visor` are built for round buttons. Combine one of them with a large `border_radius` and the add (+) button becomes a glass orb and the navigation buttons become pills (see the **Aero Orb** example, where you only have to change `gloss_style` to compare the three). On square corners they still work, but the rim and the curves of the highlights are less visible.
+
+All gloss shapes, and the gradient of the buttons and cards themselves, are drawn with soft one-pixel edges, so they are not jagged on any screen scaling.
+
 ### The Frutiger Aero example
 
-`examples/themes/frutiger-aero.json` (with its picture `frutiger-aero-bg.jpg`) is a complete light theme in the style of the early 2000s "Frutiger Aero" look: aqua gloss, a sky with soap bubbles and a green hill, dark blue text. Try `"glass"` and `"streak"` in it to compare the three looks. The picture was drawn for this project, so you can use it freely.
+`examples/themes/frutiger-aero.json` (with its picture `frutiger-aero-bg.jpg`) is a complete light theme in the style of the early 2000s "Frutiger Aero" look: aqua gloss, a sky with soap bubbles and a green hill, dark blue text. Try `"glass"` and `"streak"` in it to compare the looks (and `"orb"` for the glass-orb one). The picture was drawn for this project, so you can use it freely.
 
 ## Background pictures
 
@@ -150,6 +161,71 @@ You do not need a `background` at all: a theme with only `page_backgrounds` give
 ### The xp example
 
 `examples/themes/` in the project has a complete example, `xp.json`, with its picture `xp-bliss.jpg`. Copy **both** files into your themes folder, press **Reload** and pick **XP**. It is a good starting point: a blue panel, a green accent, a picture slightly blurred and dimmed, and a stronger blur and dim on the Settings page. (The picture is the Windows XP "Bliss" wallpaper, which belongs to Microsoft. Use it privately, and replace it with your own picture before you share the theme.)
+
+## Button and dropdown colors
+
+`button_color` and `dropdown_color` set the fill of the ordinary buttons and of the dropdowns:
+
+```json
+"button_color": "#3A78E0",
+"dropdown_color": "#2457C2"
+```
+
+- **Buttons** are the small buttons in the lists (Open, Edit, Delete), the Add/Save, Cancel and Choose file buttons in the dialog, and the add (+) button when the theme is not glossy.
+- **Dropdowns** are the pickers: Status and Category in the dialog, the season picker in a list entry, and Language and Theme in Settings. Without a `dropdown_color` they look like the buttons.
+- A button under the pointer is moved a little towards white (or towards black on a light color), and a pressed one a bit more, so they always stand out.
+- The **navigation buttons** are not affected. They use the accent gradient (see `accent` and `accent_end`).
+- The text on a button keeps your `text` color, so pick fills that it stays readable on: a dark fill for light text, a light fill for dark text.
+- Both are optional. Leave them out and the buttons and dropdowns look like they do in the plain Dark or Light theme.
+- The colors fade when you switch themes, like the others.
+
+## Border radius
+
+`border_radius` sets how round the corners are, in points, from `0` to `50`:
+
+```json
+"border_radius": 14
+```
+
+- It applies to the **navigation buttons**, the **add (+) button** and the **entry cards**. The default is `8`.
+- `0` gives square corners. A value above half of a button's height makes it a pill: the navigation buttons are about 30 points tall, so anything from `15` up makes them fully round at the ends. The add button is 28 by 28, so from `14` up it is a **circle**. Use `50` if you just want "as round as possible".
+- A card is taller, so a large radius there looks very round. Give the cards a radius of their own with `"cards": { "border_radius": 10 }`; without it they follow `border_radius`. With bigger radii the text inside a card gets a little more room, so it stays clear of the corners.
+- The corner radius changes gradually when you switch themes, like the colors.
+- A decimal number is rounded to a whole one.
+
+## Entry cards
+
+Every entry in the lists sits on a card. By default a card is a solid rectangle in the theme's `panel` color, so it stands out from the (darker) page behind it. The `cards` section changes that:
+
+```json
+"cards": {
+  "color": "#2A63D8",
+  "gradient_end": "#1B46A8",
+  "gradient_direction": "vertical",
+  "opacity": 0.55,
+  "blur": 10
+}
+```
+
+| Field                | What it does |
+| -------------------- | ------------ |
+| `color`              | The card color, or the **start** of the gradient. Default: the theme's `panel` color. |
+| `gradient_end`       | The **end** of the gradient. Leave it out and the card is one solid color. |
+| `gradient_direction` | `"vertical"` (top to bottom, the default), `"horizontal"` (left to right) or `"diagonal"` (top left to bottom right). Only used with `gradient_end`. |
+| `opacity`            | From `0` (invisible) to `1` (solid, the default). It applies to both gradient colors, so the page, and its picture, shows through. |
+| `blur`               | From `0` (the default) to `50`. Blurs the background picture **behind the card**, on top of the page's own blur, like frosted glass. |
+| `border_radius`      | From `0` to `50`: the corner radius of the cards. Default: the theme's `border_radius`, see [Border radius](#border-radius). |
+
+Every field is optional, and a theme without `cards` keeps the solid panel-colored card. Some things to know:
+
+- **Blur needs two things:** a card that is not solid (`opacity` below `1`) and a background picture on that page. A solid card hides what is behind it, and without a picture there is nothing to blur. In those cases `blur` simply does nothing.
+- **The blur is added to the page's blur.** With a page `blur` of `3` and a card `blur` of `10` the picture behind the cards is blurred as if it had `13`. The page's `dim` applies to it as well, so a card looks like a window onto the same picture.
+- **Whole numbers:** `blur` is rounded to a whole number, and `opacity` to 1/255.
+- **Keep text readable:** with a low `opacity` the text sits on the picture. Check a bright and a dark spot of your picture, or raise the page's `dim` or the card's `opacity`. In a dark theme, bright pictures need an `opacity` of about `0.5` or more for white text.
+- **Loading:** the blurrier copy of the picture is made in the background, like the page picture, and fetched ahead of time for all pages. Until it is ready the card shows its color over the page picture, and then the blurred picture fades in with the page.
+- **Switching themes:** card colors and opacity change gradually along with the rest of the theme. The blur and the gradient direction cannot be blended, so they switch halfway.
+
+The **xp** and **Frutiger Aero** examples both use frosted cards (a blue and a white glass gradient at about 55% opacity). The shipped Midnight and Forest themes have opaque gradient cards, which cost nothing to draw.
 
 ## Switching themes and loading
 

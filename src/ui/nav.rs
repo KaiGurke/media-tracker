@@ -7,9 +7,9 @@ use eframe::egui::epaint::{PathShape, PathStroke};
 
 use crate::i18n::{self, t, Text};
 use crate::models::{Language, MediaEntry, MediaType, View};
-use crate::ui::gloss;
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
+use crate::ui::{aa, gloss};
 
 /// Font size of the navigation buttons.
 const BUTTON_SIZE: f32 = 17.0;
@@ -26,14 +26,15 @@ const PAD_Y: f32 = 6.0;
 const PAD_X: f32 = PAD_Y * 2.0;
 /// Space between a button's icon and its label.
 const ICON_GAP: f32 = 8.0;
-/// Corner radius of the buttons.
-const CORNER_RADIUS: f32 = 8.0;
+/// Corner radius of the buttons when a theme does not set one.
+#[cfg(test)]
+const CORNER_RADIUS: f32 = crate::models::DEFAULT_BORDER_RADIUS as f32;
 /// Thickness of the lighter border along the top of each button.
 const BORDER_WIDTH: f32 = 1.0;
 /// How opaque the border is at its strongest (the middle of the top edge).
 const BORDER_OPACITY: f32 = 0.6;
 /// How many straight pieces approximate one rounded corner.
-pub(super) const CORNER_SEGMENTS: usize = 6;
+pub(super) const CORNER_SEGMENTS: usize = 10;
 
 /// How many items belong to `view`: everything for Browse, the matching
 /// category for a category page, and 0 for pages that list nothing.
@@ -65,7 +66,10 @@ fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 /// The points of a rounded rectangle, clockwise from the start of the top edge.
 /// `radius` is limited to half of the shorter side.
 pub(super) fn rounded_outline(rect: egui::Rect, radius: f32, segments: usize) -> Vec<egui::Pos2> {
-    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let radius = radius
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0)
+        .max(0.0);
     // (corner center, angle the corner's arc starts at). Screen y points down,
     // so the angles run clockwise.
     let corners = [
@@ -102,28 +106,27 @@ fn vertical_position(rect: egui::Rect, y: f32) -> f32 {
 /// A flat-colored, rounded mesh filling `rect` that fades from `top` to
 /// `bottom`.
 ///
-/// The vertices go through `colored_vertex`, which gives them egui's white
-/// texture coordinate. (Using other coordinates makes the mesh sample the font
-/// texture, which mangles the colors.) The color of every vertex only depends
-/// on its height, so the gradient is exactly vertical.
+/// The vertices get egui's white texture coordinate. (Using other coordinates
+/// makes the mesh sample the font texture, which mangles the colors.) The color
+/// of every vertex only depends on its height, so the gradient is exactly
+/// vertical. `feather` (one pixel is `1 / pixels_per_point`) softens the edge,
+/// see [`aa::feathered_fan`]; 0 leaves it hard.
 fn rounded_gradient_mesh(
     rect: egui::Rect,
     radius: f32,
+    feather: f32,
     top: egui::Color32,
     bottom: egui::Color32,
 ) -> egui::epaint::Mesh {
     let outline = rounded_outline(rect, radius, CORNER_SEGMENTS);
     let mut mesh = egui::epaint::Mesh::default();
-
     // A fan of triangles around the center of the (convex) shape.
-    mesh.colored_vertex(rect.center(), mix(top, bottom, 0.5));
-    for point in &outline {
-        mesh.colored_vertex(*point, mix(top, bottom, vertical_position(rect, point.y)));
-    }
-    let count = outline.len() as u32;
-    for i in 0..count {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
-    }
+    aa::feathered_fan(&mut mesh, &outline, feather, |pos| {
+        (
+            egui::epaint::WHITE_UV,
+            mix(top, bottom, vertical_position(rect, pos.y)),
+        )
+    });
     mesh
 }
 
@@ -137,7 +140,7 @@ fn rounded_top_border(rect: egui::Rect, radius: f32, color: egui::Color32) -> eg
     let outline = rounded_outline(line, radius - inset, CORNER_SEGMENTS);
     // The outline starts at the left end of the top-left corner's arc; the
     // top-right corner's arc ends at index 2 * SEGMENTS + 1.
-    let points = outline[..=2 * CORNER_SEGMENTS + 1].to_vec();
+    let points = aa::without_repeats(&outline[..=2 * CORNER_SEGMENTS + 1]);
     let stroke = PathStroke::new_uv(BORDER_WIDTH, move |bounds, pos| {
         let away_from_top = vertical_position(bounds, pos.y);
         color.gamma_multiply(BORDER_OPACITY * (1.0 - away_from_top))
@@ -234,12 +237,15 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
             accent_gradient(ui),
             strength,
         );
+        let radius = theme::radius(ui.ctx());
+        let feather = theme::feather(ui.ctx());
         let painter = ui.painter();
 
         // Gradient background, then the top border over it.
         painter.add(egui::Shape::mesh(rounded_gradient_mesh(
             rect,
-            CORNER_RADIUS,
+            radius,
+            feather,
             style.top,
             style.bottom,
         )));
@@ -248,12 +254,12 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
             gloss::paint(
                 painter,
                 rect,
-                CORNER_RADIUS,
+                radius,
                 gloss,
                 (0.65 + 0.35 * strength) * amount,
             );
         }
-        painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
+        painter.add(rounded_top_border(rect, radius, style.border));
 
         let icon_pos = rect.left_center() + egui::vec2(PAD_X, 0.0);
         painter.text(
@@ -286,7 +292,7 @@ fn nav_button(ui: &mut egui::Ui, selected: bool, icon: Icon, label: &str, count:
         if response.has_focus() {
             painter.rect_stroke(
                 rect,
-                CORNER_RADIUS,
+                radius,
                 egui::Stroke::new(1.5, style.text),
                 egui::StrokeKind::Inside,
             );
@@ -330,10 +336,13 @@ pub fn accent_icon_button(
             accent_gradient(ui),
             strength,
         );
+        let radius = theme::radius(ui.ctx());
+        let feather = theme::feather(ui.ctx());
         let painter = ui.painter();
         painter.add(egui::Shape::mesh(rounded_gradient_mesh(
             rect,
-            CORNER_RADIUS,
+            radius,
+            feather,
             style.top,
             style.bottom,
         )));
@@ -341,12 +350,12 @@ pub fn accent_icon_button(
             gloss::paint(
                 painter,
                 rect,
-                CORNER_RADIUS,
+                radius,
                 gloss,
                 (0.65 + 0.35 * strength) * amount,
             );
         }
-        painter.add(rounded_top_border(rect, CORNER_RADIUS, style.border));
+        painter.add(rounded_top_border(rect, radius, style.border));
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -357,7 +366,7 @@ pub fn accent_icon_button(
         if response.has_focus() {
             painter.rect_stroke(
                 rect,
-                CORNER_RADIUS,
+                radius,
                 egui::Stroke::new(1.5, style.text),
                 egui::StrokeKind::Inside,
             );
@@ -473,6 +482,8 @@ mod tests {
     fn test_context() -> egui::Context {
         let ctx = egui::Context::default();
         icons::install(&ctx);
+        // Hard edges: the tests look at the exact shape of the meshes.
+        theme::set_feather(&ctx, 0.0);
         ctx
     }
 
@@ -624,7 +635,7 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 30.0));
         let red = egui::Color32::from_rgb(200, 0, 0);
         let blue = egui::Color32::from_rgb(0, 0, 200);
-        let mesh = rounded_gradient_mesh(rect, CORNER_RADIUS, red, blue);
+        let mesh = rounded_gradient_mesh(rect, CORNER_RADIUS, 0.0, red, blue);
 
         assert_eq!(mesh.indices.len() % 3, 0);
         assert!(mesh.calc_bounds().min.distance(rect.min) < 0.001);
@@ -672,8 +683,13 @@ mod tests {
     #[test]
     fn gradient_mesh_triangles_cover_the_whole_shape() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 30.0));
-        let mesh =
-            rounded_gradient_mesh(rect, CORNER_RADIUS, egui::Color32::RED, egui::Color32::BLUE);
+        let mesh = rounded_gradient_mesh(
+            rect,
+            CORNER_RADIUS,
+            0.0,
+            egui::Color32::RED,
+            egui::Color32::BLUE,
+        );
 
         let area: f32 = mesh
             .indices
@@ -756,6 +772,35 @@ mod tests {
             assert!(at_end.a() <= 1, "fades out where the corners bend down");
             assert!(brightness(at_top) > 0);
         }
+    }
+
+    #[test]
+    fn buttons_have_a_soft_edge_unless_it_is_turned_off() {
+        // A normal context: one pixel of fringe.
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let drawn = draw_nav(&ctx, View::Browse, &[]);
+        for fill in &drawn.fills {
+            assert!(fill.vertices.iter().any(|v| v.color.a() == 0), "a fringe");
+            assert!(
+                fill.vertices.iter().any(|v| v.color.a() == 255),
+                "a solid part"
+            );
+        }
+        // The fringe sticks out half a pixel, the solid part stays inside.
+        let rect = drawn.fills[0].calc_bounds().shrink(0.5);
+        for vertex in &drawn.fills[0].vertices {
+            if vertex.color.a() == 255 {
+                assert!(rect.expand(0.01).contains(vertex.pos), "{:?}", vertex.pos);
+            }
+        }
+
+        // Turned off, every vertex is solid.
+        let drawn = draw_nav(&test_context(), View::Browse, &[]);
+        assert!(drawn
+            .fills
+            .iter()
+            .all(|fill| fill.vertices.iter().all(|v| v.color.a() == 255)));
     }
 
     #[test]

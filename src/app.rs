@@ -8,8 +8,8 @@ use crate::background::{self, BackgroundCache, Fader, Layer, Lookup, Wanted};
 use crate::game_info::{self, GameInfo};
 use crate::i18n::{self, t, ProgressKind, Text};
 use crate::models::{
-    ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status, Theme,
-    ThemeChoice, View,
+    CardStyle, ChapterProgress, EpisodeProgress, Language, MediaEntry, MediaType, Settings, Status,
+    Theme, ThemeChoice, View,
 };
 use crate::themes::{self, ThemeLibrary};
 use crate::ui::icons::{self, Icon};
@@ -117,6 +117,18 @@ pub struct MediaTrackerApp {
 
 /// Height shared by the search box and the add button, so they line up.
 const SEARCH_ROW_HEIGHT: f32 = 28.0;
+
+/// The width of the Add/Save and Cancel buttons in the dialog, and the gap
+/// between them.
+const DIALOG_BUTTON_WIDTH: f32 = 100.0;
+const DIALOG_BUTTON_GAP: f32 = 12.0;
+const DIALOG_BUTTONS_WIDTH: f32 = 2.0 * DIALOG_BUTTON_WIDTH + DIALOG_BUTTON_GAP;
+
+/// How tall the scrolling part of the dialog may be in a window `screen_height`
+/// tall: what is left after the title bar, the buttons and some air around.
+fn dialog_form_max_height(screen_height: f32) -> f32 {
+    (screen_height - 170.0).max(160.0)
+}
 const ADD_BUTTON_WIDTH: f32 = 28.0;
 
 /// The search box with the "+" (add) button next to it, both exactly
@@ -128,8 +140,24 @@ fn search_row(
     hint: &str,
     add_tooltip: &str,
 ) -> (egui::Response, egui::Response) {
+    let (_, search, add) = search_row_parts(ui, query, hint, add_tooltip);
+    (search, add)
+}
+
+/// [`search_row`], also returning the response of the magnifier icon in front
+/// of the search box: `(icon, search box, add button)`.
+fn search_row_parts(
+    ui: &mut egui::Ui,
+    query: &mut String,
+    hint: &str,
+    add_tooltip: &str,
+) -> (egui::Response, egui::Response, egui::Response) {
     ui.horizontal(|ui| {
-        ui.label(icons::rich(Icon::Search, 16.0).weak());
+        // A row is only as tall as an ordinary line until something taller is
+        // added. Without this the icon would be centered in that short line,
+        // a few points above the middle of the search box.
+        ui.set_min_height(SEARCH_ROW_HEIGHT);
+        let icon = ui.label(icons::rich(Icon::Search, 16.0).weak());
         let width =
             (ui.available_width() - ADD_BUTTON_WIDTH - ui.spacing().item_spacing.x).max(60.0);
         let search = ui.add(
@@ -154,7 +182,7 @@ fn search_row(
             )
         }
         .on_hover_text(add_tooltip);
-        (search, add)
+        (icon, search, add)
     })
     .inner
 }
@@ -185,22 +213,24 @@ fn show_progress(
 
         if units > 1 {
             let shown = current.0.clamp(1, units);
-            egui::ComboBox::from_id_salt(id)
-                .selected_text(format!("{} {shown}", i18n::unit_name(lang, kind)))
-                .show_ui(ui, |ui| {
-                    for unit in 1..=units {
-                        let clicked = ui
-                            .selectable_label(
-                                unit == shown,
-                                format!("{} {unit}", i18n::unit_name(lang, kind)),
-                            )
-                            .clicked();
-                        if clicked && unit != shown {
-                            // Moving to another unit starts it from scratch.
-                            current = (unit, 0);
+            theme::dropdown(ui, |ui| {
+                egui::ComboBox::from_id_salt(id)
+                    .selected_text(format!("{} {shown}", i18n::unit_name(lang, kind)))
+                    .show_ui(ui, |ui| {
+                        for unit in 1..=units {
+                            let clicked = ui
+                                .selectable_label(
+                                    unit == shown,
+                                    format!("{} {unit}", i18n::unit_name(lang, kind)),
+                                )
+                                .clicked();
+                            if clicked && unit != shown {
+                                // Moving to another unit starts it from scratch.
+                                current = (unit, 0);
+                            }
                         }
-                    }
-                });
+                    });
+            });
         }
 
         let unit = current.0.clamp(1, units);
@@ -542,10 +572,16 @@ impl MediaTrackerApp {
         // Fetch the pictures of the other pages ahead of time.
         if !self.prefetched {
             self.prefetched = true;
-            let all: Vec<_> = themes::PAGE_KEYS
+            let mut all: Vec<_> = themes::PAGE_KEYS
                 .iter()
                 .filter_map(|page| entry.backgrounds.for_page(page))
                 .collect();
+            // Cards that blur what is behind them need a blurrier copy as well.
+            let card = entry.theme.card_style();
+            if card.is_see_through() && card.blur > 0 {
+                let frosted: Vec<_> = all.iter().map(|b| b.blurred_more(card.blur)).collect();
+                all.extend(frosted);
+            }
             self.backgrounds.prefetch(ctx, &all);
         }
 
@@ -563,6 +599,39 @@ impl MediaTrackerApp {
             Lookup::Loading => Wanted::Loading,
             Lookup::Failed => Wanted::Nothing,
         }
+    }
+
+    /// The blurred picture to show through see-through cards on this page, once
+    /// it is loaded. It uses the active theme's card blur, so only one blurred
+    /// copy per picture is needed, however the colors are changing at the time.
+    fn card_frost(&mut self, ctx: &egui::Context, style: &CardStyle) -> Option<ui::card::Frost> {
+        if !style.is_see_through() {
+            return None;
+        }
+        let ThemeChoice::File(id) = &self.settings.theme else {
+            return None;
+        };
+        let entry = self.themes.get(id)?;
+        let blur = entry.theme.card_style().blur;
+        if blur == 0 {
+            // Nothing extra to blur: the page's own picture shows through.
+            return None;
+        }
+        let page = entry
+            .backgrounds
+            .for_page(themes::page_key(self.current_view))?;
+        let now = ctx.input(|i| i.time);
+        let (_, alpha) = *self.fader.layers(now).last()?;
+        let Lookup::Ready(texture) = self.backgrounds.lookup(ctx, &page.blurred_more(blur)) else {
+            return None;
+        };
+        Some(ui::card::Frost {
+            texture: texture.id(),
+            texture_size: texture.resolution_vec2(),
+            window: ctx.content_rect(),
+            dim: page.dim,
+            alpha,
+        })
     }
 
     /// Reads the themes folder again and re-applies the active theme if its
@@ -1022,142 +1091,173 @@ impl MediaTrackerApp {
             .order(Order::Foreground)
             .show(&ctx, |ui| {
                 ui.set_min_width(400.0);
-                ui.add_space(4.0);
 
-                // Title
-                icons::label(ui, Icon::Type, t(lang, Text::Title));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.form_title)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(t(lang, Text::TitleHint)),
-                );
-                ui.add_space(8.0);
+                // The form scrolls when it is taller than the window (lots of
+                // seasons or volumes); the Add and Cancel buttons below it
+                // always stay in view.
+                let max_height = dialog_form_max_height(ctx.content_rect().height());
+                egui::ScrollArea::vertical()
+                    .max_height(max_height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
 
-                // Status dropdown (labels depend on category: Playing / Reading / Watching)
-                icons::label(
-                    ui,
-                    icons::status_icon(self.form_status),
-                    t(lang, Text::Status),
-                );
-                egui::ComboBox::from_id_salt("form_status")
-                    .selected_text(icons::with_text(
-                        icons::status_icon(self.form_status),
-                        i18n::status_name(lang, self.form_status, self.form_category),
-                    ))
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for status in Status::all() {
-                            ui.selectable_value(
-                                &mut self.form_status,
-                                status,
-                                icons::with_text(
-                                    icons::status_icon(status),
-                                    i18n::status_name(lang, status, self.form_category),
-                                ),
+                        // Title
+                        icons::label(ui, Icon::Type, t(lang, Text::Title));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.form_title)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(t(lang, Text::TitleHint)),
+                        );
+                        ui.add_space(8.0);
+
+                        // Status dropdown (labels depend on category: Playing / Reading / Watching)
+                        icons::label(
+                            ui,
+                            icons::status_icon(self.form_status),
+                            t(lang, Text::Status),
+                        );
+                        theme::dropdown(ui, |ui| {
+                            egui::ComboBox::from_id_salt("form_status")
+                                .selected_text(icons::with_text(
+                                    icons::status_icon(self.form_status),
+                                    i18n::status_name(lang, self.form_status, self.form_category),
+                                ))
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for status in Status::all() {
+                                        ui.selectable_value(
+                                            &mut self.form_status,
+                                            status,
+                                            icons::with_text(
+                                                icons::status_icon(status),
+                                                i18n::status_name(lang, status, self.form_category),
+                                            ),
+                                        );
+                                    }
+                                });
+                        });
+                        ui.add_space(8.0);
+
+                        // Category dropdown
+                        icons::label(
+                            ui,
+                            icons::media_type_icon(self.form_category),
+                            t(lang, Text::Category),
+                        );
+                        theme::dropdown(ui, |ui| {
+                            egui::ComboBox::from_id_salt("form_category")
+                                .selected_text(icons::with_text(
+                                    icons::media_type_icon(self.form_category),
+                                    i18n::media_type_name(lang, self.form_category),
+                                ))
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    for media_type in MediaType::all() {
+                                        ui.selectable_value(
+                                            &mut self.form_category,
+                                            media_type,
+                                            icons::with_text(
+                                                icons::media_type_icon(media_type),
+                                                i18n::media_type_name(lang, media_type),
+                                            ),
+                                        );
+                                    }
+                                });
+                        });
+                        ui.add_space(8.0);
+
+                        // Seasons and episodes (TV and Anime only)
+                        if self.form_category.has_episodes() {
+                            show_layout_editor(
+                                ui,
+                                lang,
+                                ProgressKind::Episodes,
+                                &mut self.form_seasons,
                             );
+                            ui.add_space(8.0);
                         }
-                    });
-                ui.add_space(8.0);
 
-                // Category dropdown
-                icons::label(
-                    ui,
-                    icons::media_type_icon(self.form_category),
-                    t(lang, Text::Category),
-                );
-                egui::ComboBox::from_id_salt("form_category")
-                    .selected_text(icons::with_text(
-                        icons::media_type_icon(self.form_category),
-                        i18n::media_type_name(lang, self.form_category),
-                    ))
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for media_type in MediaType::all() {
-                            ui.selectable_value(
-                                &mut self.form_category,
-                                media_type,
-                                icons::with_text(
-                                    icons::media_type_icon(media_type),
-                                    i18n::media_type_name(lang, media_type),
-                                ),
+                        // Volumes and chapters (Manga, Books and Comics only)
+                        if self.form_category.has_chapters() {
+                            show_layout_editor(
+                                ui,
+                                lang,
+                                ProgressKind::Chapters,
+                                &mut self.form_volumes,
                             );
+                            ui.add_space(8.0);
                         }
+
+                        // Game store URL (Video Games only) — can auto-fill the title
+                        if self.form_category == MediaType::VideoGame {
+                            self.show_game_url_editor(ui);
+                            ui.add_space(8.0);
+                        }
+
+                        // Rating (only once the entry is completed)
+                        if self.form_status == Status::Completed {
+                            icons::label(ui, Icon::Star, t(lang, Text::Rating));
+                            ui.add(egui::Slider::new(&mut self.form_rating, 0..=10));
+                            ui.add_space(8.0);
+                        }
+
+                        // Tags
+                        self.show_tag_editor(ui);
+                        ui.add_space(8.0);
+
+                        // NSFW
+                        ui.toggle_value(
+                            &mut self.form_nsfw,
+                            icons::with_text(Icon::EyeOff, t(lang, Text::Nsfw)),
+                        )
+                        .on_hover_text(t(lang, Text::NsfwTooltip));
+                        ui.add_space(8.0);
+
+                        // Linked file
+                        self.show_file_editor(ui);
+                        ui.add_space(8.0);
+
+                        // Notes
+                        icons::label(ui, Icon::StickyNote, t(lang, Text::Notes));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.form_notes)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(3)
+                                .hint_text(t(lang, Text::NotesHint)),
+                        );
                     });
-                ui.add_space(8.0);
+                ui.add_space(12.0);
 
-                // Seasons and episodes (TV and Anime only)
-                if self.form_category.has_episodes() {
-                    show_layout_editor(ui, lang, ProgressKind::Episodes, &mut self.form_seasons);
-                    ui.add_space(8.0);
-                }
-
-                // Volumes and chapters (Manga, Books and Comics only)
-                if self.form_category.has_chapters() {
-                    show_layout_editor(ui, lang, ProgressKind::Chapters, &mut self.form_volumes);
-                    ui.add_space(8.0);
-                }
-
-                // Game store URL (Video Games only) — can auto-fill the title
-                if self.form_category == MediaType::VideoGame {
-                    self.show_game_url_editor(ui);
-                    ui.add_space(8.0);
-                }
-
-                // Rating (only once the entry is completed)
-                if self.form_status == Status::Completed {
-                    icons::label(ui, Icon::Star, t(lang, Text::Rating));
-                    ui.add(egui::Slider::new(&mut self.form_rating, 0..=10));
-                    ui.add_space(8.0);
-                }
-
-                // Tags
-                self.show_tag_editor(ui);
-                ui.add_space(8.0);
-
-                // NSFW
-                ui.toggle_value(
-                    &mut self.form_nsfw,
-                    icons::with_text(Icon::EyeOff, t(lang, Text::Nsfw)),
-                )
-                .on_hover_text(t(lang, Text::NsfwTooltip));
-                ui.add_space(8.0);
-
-                // Linked file
-                self.show_file_editor(ui);
-                ui.add_space(8.0);
-
-                // Notes
-                icons::label(ui, Icon::StickyNote, t(lang, Text::Notes));
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.form_notes)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(3)
-                        .hint_text(t(lang, Text::NotesHint)),
-                );
-                ui.add_space(16.0);
-
-                // Add/Save and Cancel centered in the panel
-                ui.vertical_centered(|ui| {
-                    ui.horizontal(|ui| {
+                // Add/Save and Cancel, grouped together in the middle
+                ui.horizontal(|ui| {
+                    ui.add_space(((ui.available_width() - DIALOG_BUTTONS_WIDTH) / 2.0).max(0.0));
+                    {
                         let (add_icon, add_label) = if is_edit {
                             (Icon::Save, t(lang, Text::Save))
                         } else {
                             (Icon::Plus, t(lang, Text::Add))
                         };
                         if ui
-                            .add_sized([100.0, 28.0], icons::button(add_icon, add_label))
+                            .add_sized(
+                                [DIALOG_BUTTON_WIDTH, 28.0],
+                                icons::button(add_icon, add_label),
+                            )
                             .clicked()
                         {
                             self.submit_dialog();
                         }
-                        ui.add_space(12.0);
+                        ui.add_space(DIALOG_BUTTON_GAP);
                         if ui
-                            .add_sized([100.0, 28.0], icons::button(Icon::X, t(lang, Text::Cancel)))
+                            .add_sized(
+                                [DIALOG_BUTTON_WIDTH, 28.0],
+                                icons::button(Icon::X, t(lang, Text::Cancel)),
+                            )
                             .clicked()
                         {
                             self.close_dialog();
                         }
-                    });
+                    }
                 });
                 ui.add_space(4.0);
             });
@@ -1190,6 +1290,18 @@ impl MediaTrackerApp {
         ui.label(i18n::item_count(lang, indices.len()));
         ui.add_space(8.0);
 
+        let card_style = self
+            .shown_theme
+            .map(|shown| shown.card_style())
+            .unwrap_or_else(|| {
+                let panel = ui.visuals().panel_fill;
+                CardStyle::solid([panel.r(), panel.g(), panel.b()])
+            });
+        let frost = self.card_frost(ui.ctx(), &card_style);
+        let card_radius = card_style
+            .radius
+            .map_or_else(|| theme::radius(ui.ctx()), f32::from);
+
         // Track requests made in the loop and apply them afterwards
         let mut to_delete: Option<usize> = None;
         let mut to_edit: Option<usize> = None;
@@ -1211,136 +1323,161 @@ impl MediaTrackerApp {
 
             for &index in &indices {
                 let entry = &self.entries[index];
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    icons::rich(icons::media_type_icon(entry.media_type), 16.0)
-                                        .weak(),
-                                );
-                                ui.strong(&entry.title);
-                                ui.label(format!(
-                                    "[{}]",
-                                    i18n::media_type_name(lang, entry.media_type)
-                                ));
-                                if entry.nsfw {
+                // The card background is painted afterwards, into this slot, once
+                // the size of the card is known; the slot keeps it behind the text.
+                let slot = ui.painter().add(egui::Shape::Noop);
+                let card = egui::Frame::group(ui.style())
+                    .fill(Color32::TRANSPARENT)
+                    .corner_radius(card_radius)
+                    // Rounder corners need more room so the text stays clear of them.
+                    .inner_margin((card_radius * 0.6).clamp(10.0, 24.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
                                     ui.label(
-                                        egui::RichText::new(icons::with_text(
-                                            Icon::EyeOff,
-                                            t(lang, Text::Nsfw),
-                                        ))
-                                        .small()
-                                        .strong()
-                                        .color(Color32::LIGHT_RED),
+                                        icons::rich(icons::media_type_icon(entry.media_type), 16.0)
+                                            .weak(),
                                     );
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(icons::with_text(
-                                    icons::status_icon(entry.status),
-                                    i18n::status_name(lang, entry.status, entry.media_type),
-                                ));
-                                if entry.status == Status::Completed && entry.rating > 0 {
-                                    ui.label("·");
-                                    ui.label(
-                                        icons::rich(Icon::Star, 14.0)
-                                            .color(Color32::from_rgb(240, 190, 60)),
-                                    );
-                                    ui.label(entry.rating.to_string());
-                                }
-                            });
-                            if entry.has_episode_tracking() {
-                                if let Some((season, episode)) = show_progress(
-                                    ui,
-                                    ("progress_season", index),
-                                    lang,
-                                    ProgressKind::Episodes,
-                                    &entry.season_episodes,
-                                    (entry.progress.season, entry.progress.episode),
-                                    |season, episode| {
-                                        entry.episodes_watched_at(EpisodeProgress {
-                                            season,
-                                            episode,
-                                        })
-                                    },
-                                ) {
-                                    episode_change =
-                                        Some((index, EpisodeProgress { season, episode }));
-                                }
-                            }
-                            if entry.has_chapter_tracking() {
-                                if let Some((volume, chapter)) = show_progress(
-                                    ui,
-                                    ("progress_volume", index),
-                                    lang,
-                                    ProgressKind::Chapters,
-                                    &entry.volume_chapters,
-                                    (
-                                        entry.chapter_progress.volume,
-                                        entry.chapter_progress.chapter,
-                                    ),
-                                    |volume, chapter| {
-                                        entry.chapters_read_at(ChapterProgress { volume, chapter })
-                                    },
-                                ) {
-                                    chapter_change =
-                                        Some((index, ChapterProgress { volume, chapter }));
-                                }
-                            }
-                            if !entry.tags.is_empty() {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.weak(icons::rich(Icon::Tags, 13.0));
-                                    for tag in &entry.tags {
-                                        ui.weak(format!("#{tag}"));
+                                    ui.strong(&entry.title);
+                                    ui.label(format!(
+                                        "[{}]",
+                                        i18n::media_type_name(lang, entry.media_type)
+                                    ));
+                                    if entry.nsfw {
+                                        ui.label(
+                                            egui::RichText::new(icons::with_text(
+                                                Icon::EyeOff,
+                                                t(lang, Text::Nsfw),
+                                            ))
+                                            .small()
+                                            .strong()
+                                            .color(Color32::LIGHT_RED),
+                                        );
                                     }
                                 });
-                            }
-                            if !entry.notes.is_empty() {
-                                ui.weak(icons::with_text(Icon::StickyNote, &entry.notes));
-                            }
-                        });
+                                ui.horizontal(|ui| {
+                                    ui.label(icons::with_text(
+                                        icons::status_icon(entry.status),
+                                        i18n::status_name(lang, entry.status, entry.media_type),
+                                    ));
+                                    if entry.status == Status::Completed && entry.rating > 0 {
+                                        ui.label("·");
+                                        ui.label(
+                                            icons::rich(Icon::Star, 14.0)
+                                                .color(Color32::from_rgb(240, 190, 60)),
+                                        );
+                                        ui.label(entry.rating.to_string());
+                                    }
+                                });
+                                if entry.has_episode_tracking() {
+                                    if let Some((season, episode)) = show_progress(
+                                        ui,
+                                        ("progress_season", index),
+                                        lang,
+                                        ProgressKind::Episodes,
+                                        &entry.season_episodes,
+                                        (entry.progress.season, entry.progress.episode),
+                                        |season, episode| {
+                                            entry.episodes_watched_at(EpisodeProgress {
+                                                season,
+                                                episode,
+                                            })
+                                        },
+                                    ) {
+                                        episode_change =
+                                            Some((index, EpisodeProgress { season, episode }));
+                                    }
+                                }
+                                if entry.has_chapter_tracking() {
+                                    if let Some((volume, chapter)) = show_progress(
+                                        ui,
+                                        ("progress_volume", index),
+                                        lang,
+                                        ProgressKind::Chapters,
+                                        &entry.volume_chapters,
+                                        (
+                                            entry.chapter_progress.volume,
+                                            entry.chapter_progress.chapter,
+                                        ),
+                                        |volume, chapter| {
+                                            entry.chapters_read_at(ChapterProgress {
+                                                volume,
+                                                chapter,
+                                            })
+                                        },
+                                    ) {
+                                        chapter_change =
+                                            Some((index, ChapterProgress { volume, chapter }));
+                                    }
+                                }
+                                if !entry.tags.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.weak(icons::rich(Icon::Tags, 13.0));
+                                        for tag in &entry.tags {
+                                            ui.weak(format!("#{tag}"));
+                                        }
+                                    });
+                                }
+                                if !entry.notes.is_empty() {
+                                    ui.weak(icons::with_text(Icon::StickyNote, &entry.notes));
+                                }
+                            });
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                            if icons::small_button(ui, Icon::Trash2, t(lang, Text::Delete))
-                                .clicked()
-                            {
-                                to_delete = Some(index);
-                            }
-                            if icons::small_button(ui, Icon::Pencil, t(lang, Text::Edit)).clicked()
-                            {
-                                to_edit = Some(index);
-                            }
-                            if let Some(url) = &entry.game_url {
-                                if ui
-                                    .small_button(icons::with_text(
-                                        Icon::ExternalLink,
-                                        t(lang, Text::GamePage),
-                                    ))
-                                    .on_hover_text(format!(
-                                        "{}\n{url}",
-                                        t(lang, Text::GamePageTooltip)
-                                    ))
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                if icons::small_button(ui, Icon::Trash2, t(lang, Text::Delete))
                                     .clicked()
                                 {
-                                    to_open_page = Some(index);
+                                    to_delete = Some(index);
                                 }
-                            }
-                            if let Some(file) = &entry.file {
-                                if ui
-                                    .small_button(icons::with_text(Icon::Play, t(lang, Text::Open)))
-                                    .on_hover_text(format!(
-                                        "{}\n{file}",
-                                        t(lang, Text::OpenTooltip)
-                                    ))
+                                if icons::small_button(ui, Icon::Pencil, t(lang, Text::Edit))
                                     .clicked()
                                 {
-                                    to_open = Some(index);
+                                    to_edit = Some(index);
                                 }
-                            }
+                                if let Some(url) = &entry.game_url {
+                                    if ui
+                                        .small_button(icons::with_text(
+                                            Icon::ExternalLink,
+                                            t(lang, Text::GamePage),
+                                        ))
+                                        .on_hover_text(format!(
+                                            "{}\n{url}",
+                                            t(lang, Text::GamePageTooltip)
+                                        ))
+                                        .clicked()
+                                    {
+                                        to_open_page = Some(index);
+                                    }
+                                }
+                                if let Some(file) = &entry.file {
+                                    if ui
+                                        .small_button(icons::with_text(
+                                            Icon::Play,
+                                            t(lang, Text::Open),
+                                        ))
+                                        .on_hover_text(format!(
+                                            "{}\n{file}",
+                                            t(lang, Text::OpenTooltip)
+                                        ))
+                                        .clicked()
+                                    {
+                                        to_open = Some(index);
+                                    }
+                                }
+                            });
                         });
                     });
-                });
+                ui.painter().set(
+                    slot,
+                    egui::Shape::Vec(ui::card::shapes(
+                        card.response.rect,
+                        card_radius,
+                        theme::feather(ui.ctx()),
+                        &card_style,
+                        frost.as_ref(),
+                    )),
+                );
                 ui.add_space(6.0);
             }
         });
@@ -1684,6 +1821,162 @@ mod tests {
         assert_eq!(reloaded.settings.media_dir.as_deref(), Some("/media"));
     }
 
+    /// Runs a few frames of the open dialog on a screen of `size` and returns
+    /// the dialog window's rectangle and everything it drew.
+    fn show_dialog_frames(
+        ctx: &egui::Context,
+        app: &mut MediaTrackerApp,
+        size: egui::Vec2,
+    ) -> (egui::Rect, Vec<egui::epaint::ClippedShape>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let mut shapes = Vec::new();
+        // Enough frames for the window to finish fading in, so its colors are
+        // the theme's own.
+        for _ in 0..40 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.show_dialog(ui));
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        // The dialog is anchored to the middle of the screen.
+        let layer = ctx
+            .layer_id_at(screen.center())
+            .expect("the dialog is at the middle of the screen");
+        let window = ctx
+            .memory(|m| m.area_rect(layer.id))
+            .expect("the dialog window exists");
+        (window, shapes)
+    }
+
+    /// Where the text `label` (ending a text, like a button's icon and label) is
+    /// drawn: the middle of it.
+    fn text_center(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<egui::Pos2> {
+        shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text().trim_end().ends_with(label) => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn add_and_cancel_are_grouped_in_the_middle_of_the_dialog() {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("dialog-buttons");
+        app.open_add_dialog();
+        let (window, shapes) = show_dialog_frames(&ctx, &mut app, egui::vec2(900.0, 600.0));
+
+        let add = text_center(&shapes, "Add").expect("the Add button is drawn");
+        let cancel = text_center(&shapes, "Cancel").expect("the Cancel button is drawn");
+        let middle = (add.x + cancel.x) / 2.0;
+        assert!(
+            (middle - window.center().x).abs() < 8.0,
+            "the pair is at {middle} but the dialog's middle is at {}",
+            window.center().x
+        );
+        // Grouped: one button width and a small gap apart, not at the two edges.
+        let apart = cancel.x - add.x;
+        assert!(
+            (DIALOG_BUTTON_WIDTH..DIALOG_BUTTONS_WIDTH + 30.0).contains(&apart),
+            "{apart} between the buttons"
+        );
+        assert!((add.y - cancel.y).abs() < 1.0, "on one line");
+    }
+
+    #[test]
+    fn a_tall_form_scrolls_and_the_buttons_stay_in_view() {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("dialog-scroll");
+        app.open_add_dialog();
+        app.form_category = MediaType::Anime;
+        let screen = egui::vec2(900.0, 600.0);
+
+        let (short, _) = show_dialog_frames(&ctx, &mut app, screen);
+        // Sixty seasons: the form is many times taller than the screen.
+        app.form_seasons = vec![12; 60];
+        let (tall, shapes) = show_dialog_frames(&ctx, &mut app, screen);
+
+        assert!(
+            tall.bottom() <= screen.y,
+            "the window ends at {}",
+            tall.bottom()
+        );
+        assert!(tall.top() >= 0.0, "the window starts at {}", tall.top());
+        assert!(tall.height() > short.height(), "it grows up to the screen");
+        let add = text_center(&shapes, "Add").expect("the Add button is drawn");
+        let cancel = text_center(&shapes, "Cancel").expect("the Cancel button is drawn");
+        assert!(add.y < tall.bottom() && cancel.y < tall.bottom());
+        assert!(
+            add.y > tall.top() + 100.0,
+            "below the form, not scrolled away"
+        );
+    }
+
+    /// The fills of every rectangle drawn in `shapes`.
+    fn rect_fills(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<Color32>) {
+            match shape {
+                egui::Shape::Rect(rect) => out.push(rect.fill),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut fills = Vec::new();
+        for clipped in shapes {
+            collect(&clipped.shape, &mut fills);
+        }
+        fills
+    }
+
+    #[test]
+    fn buttons_and_dropdowns_in_the_dialog_use_the_theme_colors() {
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        let mut app = test_app("dialog-colors");
+        app.open_add_dialog();
+        let button = Color32::from_rgb(200, 30, 30);
+        let dropdown = Color32::from_rgb(30, 200, 30);
+
+        let mut fills = |button: Option<[u8; 3]>, dropdown: Option<[u8; 3]>| {
+            theme::apply(
+                &ctx,
+                Some(Theme {
+                    button,
+                    dropdown,
+                    ..Theme::dark()
+                }),
+            );
+            rect_fills(&show_dialog_frames(&ctx, &mut app, egui::vec2(900.0, 600.0)).1)
+        };
+
+        let plain = fills(None, None);
+        assert!(!plain.contains(&button) && !plain.contains(&dropdown));
+
+        let both = fills(Some([200, 30, 30]), Some([30, 200, 30]));
+        let count = |color| both.iter().filter(|fill| **fill == color).count();
+        // Cancel, Add and the "Choose file" button are buttons; Status and
+        // Category are dropdowns.
+        assert!(count(button) >= 3, "{} buttons", count(button));
+        assert_eq!(count(dropdown), 2, "the two dropdowns");
+
+        // Without a dropdown color the dropdowns look like the buttons.
+        let follow = fills(Some([200, 30, 30]), None);
+        assert!(!follow.contains(&dropdown));
+        assert!(follow.iter().filter(|fill| **fill == button).count() >= 5);
+    }
+
+    #[test]
+    fn the_form_height_follows_the_window() {
+        assert_eq!(dialog_form_max_height(600.0), 430.0);
+        assert!(dialog_form_max_height(100.0) >= 160.0, "never collapses");
+        assert!(dialog_form_max_height(1400.0) > dialog_form_max_height(600.0));
+    }
+
     #[test]
     fn clicking_the_backdrop_does_not_cover_the_dialog() {
         let ctx = egui::Context::default();
@@ -1825,6 +2118,47 @@ mod tests {
         // The search box takes the rest of the row, up to the button.
         assert!(add.left() > search.right());
         assert!(add.left() - search.right() < 10.0);
+    }
+
+    #[test]
+    fn search_icon_is_centered_on_the_search_box() {
+        for glossy in [false, true] {
+            let ctx = egui::Context::default();
+            icons::install(&ctx);
+            if glossy {
+                let theme = Theme {
+                    gloss: Some(crate::models::GlossStyle::Aqua),
+                    ..Theme::dark()
+                };
+                theme::apply(&ctx, Some(theme));
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+            let mut query = String::new();
+            let mut rects = None;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let (icon, search, _) = search_row_parts(ui, &mut query, "Search", "Add");
+                    rects = Some((icon.rect, search.rect));
+                });
+            });
+            output.textures_delta.clear();
+
+            let (icon, search) = rects.unwrap();
+            assert!(
+                (icon.center().y - search.center().y).abs() < 0.5,
+                "the icon's middle is at {} but the search box's middle is at {} (glossy: {glossy})",
+                icon.center().y,
+                search.center().y
+            );
+            assert!(
+                icon.right() <= search.left(),
+                "the icon is in front of the box"
+            );
+        }
     }
 
     #[test]
@@ -2073,6 +2407,327 @@ mod tests {
         );
     }
 
+    /// Like [`draw_frame`], with groups of shapes (such as a card's background
+    /// layers) opened up, so every shape is a separate entry.
+    fn draw_flat(
+        ctx: &egui::Context,
+        app: &mut MediaTrackerApp,
+        screen: egui::Rect,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        fn open(
+            shape: egui::Shape,
+            clip_rect: egui::Rect,
+            out: &mut Vec<egui::epaint::ClippedShape>,
+        ) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        open(shape, clip_rect, out);
+                    }
+                }
+                shape => out.push(egui::epaint::ClippedShape {
+                    clip_rect,
+                    shape,
+                    transform_after_tessellation: Default::default(),
+                }),
+            }
+        }
+        let mut flat = Vec::new();
+        for clipped in draw_frame(ctx, app, screen) {
+            open(clipped.shape, clipped.clip_rect, &mut flat);
+        }
+        flat
+    }
+
+    /// Meshes that are not pictures (a flat or gradient color), with their bounds
+    /// and the clip rect they were drawn in.
+    fn color_meshes(
+        shapes: &[egui::epaint::ClippedShape],
+    ) -> Vec<(usize, egui::Rect, &std::sync::Arc<egui::epaint::Mesh>)> {
+        shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, clipped)| match &clipped.shape {
+                egui::Shape::Mesh(mesh)
+                    if mesh.texture_id == egui::TextureId::default()
+                        && mesh.vertices.iter().all(|v| v.uv == egui::epaint::WHITE_UV) =>
+                {
+                    Some((index, mesh.calc_bounds(), mesh))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An app showing one movie, using a theme file with the given extra JSON.
+    fn app_with_card_theme(name: &str, extra: &str) -> MediaTrackerApp {
+        let path = fresh_data_path(name);
+        let mut app = MediaTrackerApp::with_data_path(path.clone());
+        let themes = path.with_file_name("themes");
+        image::RgbImage::from_pixel(64, 40, image::Rgb([200, 40, 40]))
+            .save(themes.join("pic.png"))
+            .unwrap();
+        std::fs::write(
+            themes.join("card.json"),
+            format!(
+                r##"{{ "panel": "#202020", "page": "#101010", "text": "#FFF", "accent": "#08F"{extra} }}"##
+            ),
+        )
+        .unwrap();
+        app.reload_themes();
+        app.settings.theme = ThemeChoice::File("card".into());
+        app.theme_dirty = true;
+        app.entries
+            .push(MediaEntry::new("Film", MediaType::Movie, Status::Planned));
+        app.current_view = View::Browse;
+        app
+    }
+
+    #[test]
+    fn entry_cards_have_a_background_in_the_panel_color_by_default() {
+        let mut app = app_with_card_theme("card-default", "");
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        theme::set_feather(&ctx, 0.0);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let shapes = draw_flat(&ctx, &mut app, window);
+
+        let cards: Vec<_> = color_meshes(&shapes)
+            .into_iter()
+            .filter(|(_, bounds, _)| bounds.left() >= 200.0 && bounds.height() < 200.0)
+            .filter(|(_, _, mesh)| {
+                mesh.vertices
+                    .iter()
+                    .all(|v| v.color == Color32::from_rgb(32, 32, 32))
+            })
+            .collect();
+        assert_eq!(cards.len(), 1, "one entry, one card background");
+        let (index, bounds, _) = cards[0];
+        assert!(
+            bounds.width() > 300.0,
+            "the card spans the page: {bounds:?}"
+        );
+
+        // It is painted before (behind) the title text.
+        let title = shapes
+            .iter()
+            .position(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => text.galley.text() == "Film",
+                _ => false,
+            })
+            .expect("the title is drawn");
+        assert!(index < title, "the card is behind its text");
+    }
+
+    #[test]
+    fn entry_cards_can_have_a_gradient_and_an_opacity() {
+        let mut app = app_with_card_theme(
+            "card-gradient",
+            r##", "cards": { "color": "#FF0000", "gradient_end": "#0000FF", "opacity": 0.5 }"##,
+        );
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        theme::set_feather(&ctx, 0.0);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        // The theme changes in with an animation; let it finish.
+        let mut shapes = Vec::new();
+        for _ in 0..6 {
+            shapes = draw_flat(&ctx, &mut app, window);
+        }
+
+        let card = color_meshes(&shapes)
+            .into_iter()
+            .find(|(_, bounds, mesh)| {
+                bounds.left() >= 200.0
+                    && bounds.height() < 200.0
+                    && mesh.vertices.iter().all(|v| v.color.a() == 128)
+            })
+            .expect("a half see-through card");
+        let (_, bounds, mesh) = card;
+        let top = mesh
+            .vertices
+            .iter()
+            .filter(|v| v.pos.y < bounds.top() + 3.0)
+            .map(|v| v.color)
+            .next()
+            .unwrap();
+        let bottom = mesh
+            .vertices
+            .iter()
+            .filter(|v| v.pos.y > bounds.bottom() - 3.0)
+            .map(|v| v.color)
+            .next()
+            .unwrap();
+        assert!(top.r() > bottom.r(), "red at the top: {top:?} {bottom:?}");
+        assert!(
+            bottom.b() > top.b(),
+            "blue at the bottom: {top:?} {bottom:?}"
+        );
+    }
+
+    #[test]
+    fn see_through_cards_blur_the_picture_behind_them() {
+        let mut app = app_with_card_theme(
+            "card-frost",
+            r##", "background": { "image": "pic.png", "blur": 0 },
+                 "cards": { "color": "#FFFFFF", "opacity": 0.3, "blur": 10 }"##,
+        );
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        theme::set_feather(&ctx, 0.0);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+
+        // The page picture and the blurrier copy for the card load in the
+        // background.
+        let started = std::time::Instant::now();
+        let mut shapes;
+        loop {
+            shapes = draw_flat(&ctx, &mut app, window);
+            if picture_meshes(&shapes).len() == 2 {
+                break;
+            }
+            assert!(
+                started.elapsed().as_secs() < 10,
+                "the frosted card never showed its picture"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for _ in 0..6 {
+            shapes = draw_flat(&ctx, &mut app, window);
+        }
+
+        let pictures = picture_meshes(&shapes);
+        assert_eq!(pictures.len(), 2, "the page picture and the card's copy");
+        let (page_index, _, page_bounds) = pictures[0];
+        let (card_index, _, card_bounds) = pictures[1];
+        assert!(
+            page_bounds.contains_rect(window),
+            "the page picture is first"
+        );
+        assert!(
+            card_bounds.height() < 200.0 && card_bounds.left() >= 200.0,
+            "the second picture is only as big as the card: {card_bounds:?}"
+        );
+        assert!(card_index > page_index, "the card is drawn over the page");
+
+        // It is a different (blurrier) texture than the page's own.
+        let texture = |index: usize| match &shapes[index].shape {
+            egui::Shape::Mesh(mesh) => mesh.texture_id,
+            _ => unreachable!(),
+        };
+        assert_ne!(texture(page_index), texture(card_index));
+
+        // The card color (30% white) goes over the picture.
+        let tint = color_meshes(&shapes)
+            .into_iter()
+            .find(|(index, bounds, mesh)| {
+                *index > card_index
+                    && bounds == &card_bounds
+                    && mesh.vertices.iter().all(|v| v.color.a() == 77)
+            });
+        assert!(tint.is_some(), "the card color is drawn over its picture");
+    }
+
+    /// Whether some vertex of `mesh` sits (almost) exactly on the corner of its
+    /// own bounds, which only happens with square corners.
+    fn has_square_corner(mesh: &egui::epaint::Mesh) -> bool {
+        let corner = mesh.calc_bounds().left_top();
+        mesh.vertices.iter().any(|v| v.pos.distance(corner) < 0.01)
+    }
+
+    #[test]
+    fn the_border_radius_shapes_the_add_button_and_the_cards() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let shapes_with = |radius: u8, extra: &str| {
+            let mut app = app_with_card_theme(
+                &format!("radius-{radius}"),
+                &format!(r#", "glossy": true, "border_radius": {radius}{extra}"#),
+            );
+            let ctx = egui::Context::default();
+            icons::install(&ctx);
+            theme::set_feather(&ctx, 0.0);
+            let mut shapes = Vec::new();
+            // The theme fades in; let that finish.
+            for _ in 0..6 {
+                shapes = draw_flat(&ctx, &mut app, window);
+            }
+            shapes
+        };
+        // The gradient of the add button (28 by 28) and of the entry card.
+        let find = |shapes: &[egui::epaint::ClippedShape]| {
+            let meshes = color_meshes(shapes);
+            let add = meshes
+                .iter()
+                .find(|(_, bounds, _)| {
+                    (bounds.width() - 28.0).abs() < 0.1 && (bounds.height() - 28.0).abs() < 0.1
+                })
+                .map(|(_, _, mesh)| egui::epaint::Mesh::clone(mesh))
+                .expect("the add button");
+            let card = meshes
+                .iter()
+                .find(|(_, bounds, _)| {
+                    bounds.left() >= 200.0 && bounds.width() > 300.0 && bounds.height() < 200.0
+                })
+                .map(|(_, _, mesh)| egui::epaint::Mesh::clone(mesh))
+                .expect("the card");
+            (add, card)
+        };
+
+        let (add, card) = find(&shapes_with(0, ""));
+        assert!(has_square_corner(&add), "radius 0: a square add button");
+        assert!(has_square_corner(&card), "radius 0: square cards");
+
+        let (add, card) = find(&shapes_with(8, ""));
+        assert!(!has_square_corner(&add) && !has_square_corner(&card));
+
+        // A big radius makes the 28 by 28 add button a circle: even the middle
+        // of its corner arcs is far from the corner of its bounds.
+        let (add, card) = find(&shapes_with(40, ""));
+        let corner = add.calc_bounds().left_top();
+        let nearest = add
+            .vertices
+            .iter()
+            .map(|v| v.pos.distance(corner))
+            .fold(f32::MAX, f32::min);
+        assert!(nearest > 3.5, "a circle: {nearest}");
+        assert!(!has_square_corner(&card));
+
+        // Cards can have a radius of their own, apart from the buttons.
+        let (add, card) = find(&shapes_with(40, r#", "cards": { "border_radius": 0 }"#));
+        assert!(!has_square_corner(&add), "the add button stays round");
+        assert!(has_square_corner(&card), "the cards are square");
+    }
+
+    #[test]
+    fn solid_cards_do_not_load_a_blurred_copy_of_the_picture() {
+        let mut app = app_with_card_theme(
+            "card-solid",
+            r##", "background": { "image": "pic.png" },
+                 "cards": { "color": "#FFFFFF", "blur": 10 }"##,
+        );
+        let ctx = egui::Context::default();
+        icons::install(&ctx);
+        theme::set_feather(&ctx, 0.0);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let started = std::time::Instant::now();
+        loop {
+            let shapes = draw_flat(&ctx, &mut app, window);
+            if !picture_meshes(&shapes).is_empty() {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 10, "the picture never showed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for _ in 0..6 {
+            let shapes = draw_flat(&ctx, &mut app, window);
+            assert_eq!(
+                picture_meshes(&shapes).len(),
+                1,
+                "only the page picture: nothing shows through an opaque card"
+            );
+        }
+    }
+
     #[test]
     fn themes_without_a_background_draw_no_picture() {
         let path = fresh_data_path("no-background");
@@ -2131,7 +2786,47 @@ mod tests {
         }
         looks.sort();
         looks.dedup();
-        assert_eq!(looks.len(), 3, "the three styles are built differently");
+        assert_eq!(looks.len(), 6, "the six styles are built differently");
+    }
+
+    /// How long a whole frame takes with each look, once the gloss is cached.
+    /// Run with `cargo test frame_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn frame_timing() {
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        for gloss in [
+            None,
+            Some(crate::models::GlossStyle::Aqua),
+            Some(crate::models::GlossStyle::Orb),
+            Some(crate::models::GlossStyle::Vista),
+            Some(crate::models::GlossStyle::Visor),
+        ] {
+            let ctx = egui::Context::default();
+            icons::install(&ctx);
+            let mut app = test_app("frame-timing");
+            app.settings.theme = ThemeChoice::Dark;
+            theme::apply(
+                &ctx,
+                Some(Theme {
+                    gloss,
+                    ..Theme::dark()
+                }),
+            );
+            app.theme_dirty = false;
+            let start = std::time::Instant::now();
+            draw_frame(&ctx, &mut app, window);
+            let first = start.elapsed();
+            let start = std::time::Instant::now();
+            let frames = 30;
+            for _ in 0..frames {
+                draw_frame(&ctx, &mut app, window);
+            }
+            println!(
+                "{gloss:?}: first frame {first:?}, later frames {:?}",
+                start.elapsed() / frames
+            );
+        }
     }
 
     #[test]

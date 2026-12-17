@@ -43,7 +43,7 @@ pub enum ThemeChoice {
 
 /// How glossy buttons are drawn (see `ui/gloss.rs`). Three completely
 /// different looks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GlossStyle {
     /// A bright, rounded highlight over the upper half and a soft glow at the
@@ -55,13 +55,82 @@ pub enum GlossStyle {
     Glass,
     /// Slanted bands of light sweeping across the button, like a reflection.
     Streak,
+    /// A glass orb: a dark rim with a light ring inside it, a curved glossy cap
+    /// over the top half and a bright glow rising from the bottom (the
+    /// Windows 7 look). Best with a large `border_radius`.
+    Orb,
+    /// The rim and ring of the orb with the straight, horizontal split of the
+    /// glass look: lighter above the line, slightly darker below it.
+    Vista,
+    /// The rim and ring of the orb with a cap that follows the top edge and
+    /// whose lower edge rises in a hump in the middle, like a visor.
+    Visor,
 }
 
 impl GlossStyle {
     /// Every style, for tests.
     #[cfg(test)]
-    pub fn all() -> [GlossStyle; 3] {
-        [GlossStyle::Aqua, GlossStyle::Glass, GlossStyle::Streak]
+    pub fn all() -> [GlossStyle; 6] {
+        [
+            GlossStyle::Aqua,
+            GlossStyle::Glass,
+            GlossStyle::Streak,
+            GlossStyle::Orb,
+            GlossStyle::Vista,
+            GlossStyle::Visor,
+        ]
+    }
+}
+
+/// Which way a card's background gradient runs.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientDirection {
+    /// Top (`color`) to bottom (`gradient_end`).
+    #[default]
+    Vertical,
+    /// Left to right.
+    Horizontal,
+    /// Top left to bottom right.
+    Diagonal,
+}
+
+/// How the cards of the entry lists are drawn. Everything is a whole number so
+/// that themes can still be compared and blended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CardStyle {
+    /// Background color, or the start of the gradient.
+    pub color: [u8; 3],
+    /// End of the gradient. The same as `color` for a solid card.
+    pub color_end: [u8; 3],
+    pub direction: GradientDirection,
+    /// 0 (see-through) to 255 (solid), for both gradient colors.
+    pub opacity: u8,
+    /// How much the background picture behind the card is blurred on top of the
+    /// page's own blur, 0 to 50. It only does something when the
+    /// card is not solid and the page has a picture.
+    pub blur: u8,
+    /// Corner radius of the cards, or `None` for the theme's `border_radius`.
+    pub radius: Option<u8>,
+}
+
+impl CardStyle {
+    /// A solid card in the color of the navigation panel, which is lighter than
+    /// the page behind it. Used by themes that do not set `cards`.
+    pub fn solid(color: [u8; 3]) -> Self {
+        Self {
+            color,
+            color_end: color,
+            direction: GradientDirection::Vertical,
+            opacity: 255,
+            blur: 0,
+            radius: None,
+        }
+    }
+
+    /// Whether the picture behind the card shows through at all.
+    pub fn is_see_through(&self) -> bool {
+        self.opacity < 255
     }
 }
 
@@ -85,7 +154,28 @@ pub struct Theme {
     /// Glossy buttons (navigation bar and add button), or `None` for flat ones.
     #[serde(default)]
     pub gloss: Option<GlossStyle>,
+    /// Background of the entry cards, or `None` for a solid card in the panel
+    /// color (see [`Theme::card_style`]).
+    #[serde(default)]
+    pub card: Option<CardStyle>,
+    /// Corner radius in points of the navigation buttons, the add button and the
+    /// entry cards, or `None` for [`DEFAULT_BORDER_RADIUS`].
+    #[serde(default)]
+    pub radius: Option<u8>,
+    /// Fill of buttons (Open, Edit, Add, Cancel and so on), or `None` for the
+    /// base style's own. Hovered and pressed buttons are derived from it.
+    #[serde(default)]
+    pub button: Option<[u8; 3]>,
+    /// Fill of dropdowns (combo boxes), or `None` to follow the buttons.
+    #[serde(default)]
+    pub dropdown: Option<[u8; 3]>,
 }
+
+/// The corner radius used when a theme does not set one.
+pub const DEFAULT_BORDER_RADIUS: u8 = 8;
+/// The largest `border_radius` a theme file can ask for. Anything above half a
+/// button's height already makes it a pill (or, for a square button, a circle).
+pub const MAX_BORDER_RADIUS: u8 = 50;
 
 fn default_accent_end() -> [u8; 3] {
     [160, 100, 255]
@@ -109,6 +199,10 @@ impl Theme {
             accent: [0, 92, 128],
             accent_end: [40, 72, 188],
             gloss: None,
+            card: None,
+            radius: None,
+            button: None,
+            dropdown: None,
         }
     }
 
@@ -122,7 +216,34 @@ impl Theme {
             accent: [144, 209, 255],
             accent_end: [184, 189, 255],
             gloss: None,
+            card: None,
+            radius: None,
+            button: None,
+            dropdown: None,
         }
+    }
+
+    /// The fill of buttons: the theme's own or, without one, egui's for the
+    /// base style (see the test that keeps this in step with egui).
+    pub fn button_color(&self) -> [u8; 3] {
+        self.button
+            .unwrap_or(if self.dark { [50; 3] } else { [230; 3] })
+    }
+
+    /// The fill of dropdowns: the theme's own or the buttons'.
+    pub fn dropdown_color(&self) -> [u8; 3] {
+        self.dropdown.unwrap_or_else(|| self.button_color())
+    }
+
+    /// The corner radius to draw with.
+    pub fn border_radius(&self) -> u8 {
+        self.radius.unwrap_or(DEFAULT_BORDER_RADIUS)
+    }
+
+    /// The card style to draw with: the theme's own, or a solid card in the
+    /// panel color.
+    pub fn card_style(&self) -> CardStyle {
+        self.card.unwrap_or_else(|| CardStyle::solid(self.panel))
     }
 }
 

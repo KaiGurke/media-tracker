@@ -1,5 +1,7 @@
 //! UI components (navigation, settings page, theme, etc.).
 
+pub mod aa;
+pub mod card;
 pub mod gloss;
 pub mod icons;
 pub mod nav;

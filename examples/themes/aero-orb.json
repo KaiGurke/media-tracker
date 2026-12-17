@@ -1,0 +1,22 @@
+{
+  "name": "Aero Orb",
+  "author": "Media Tracker",
+  "description": "Glass orbs: pill-shaped navigation buttons, a round add button and glossy orb highlights. Example of the orb gloss and border_radius.",
+  "base": "dark",
+  "panel": "#10243D",
+  "page": "#07121F",
+  "text": "#E6F2FF",
+  "accent": "#4FC3F7",
+  "accent_end": "#0B5FB8",
+  "button_color": "#1E4A78",
+  "dropdown_color": "#173A5E",
+  "glossy": true,
+  "gloss_style": "orb",
+  "border_radius": 50,
+  "cards": {
+    "color": "#1B3A5C",
+    "gradient_end": "#10243D",
+    "gradient_direction": "vertical",
+    "border_radius": 10
+  }
+}

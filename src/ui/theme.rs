@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32};
 
-use crate::models::{GlossStyle, Theme};
+use crate::models::{CardStyle, GlossStyle, Theme, DEFAULT_BORDER_RADIUS};
 
 fn color(rgb: [u8; 3]) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
@@ -40,7 +40,22 @@ pub fn visuals_for(theme: &Theme) -> egui::Visuals {
     visuals.hyperlink_color = accent;
     visuals.selection.bg_fill = accent;
     visuals.selection.stroke.color = contrast_on(accent);
+    if let Some(fill) = theme.button {
+        set_button_fill(&mut visuals, color(fill));
+    }
     visuals
+}
+
+/// Makes buttons (and everything drawn like one, such as dropdowns) use `fill`.
+/// A button under the pointer and a pressed one are `fill` moved towards white
+/// or black, whichever contrasts with it, so they stand out on any color.
+fn set_button_fill(visuals: &mut egui::Visuals, fill: Color32) {
+    let toward = contrast_on(fill);
+    let shift = |amount: f32| fill.lerp_to_gamma(toward, amount);
+    visuals.widgets.inactive.weak_bg_fill = fill;
+    visuals.widgets.hovered.weak_bg_fill = shift(0.14);
+    visuals.widgets.active.weak_bg_fill = shift(0.26);
+    visuals.widgets.open.weak_bg_fill = shift(0.10);
 }
 
 /// The end of the accent gradient when a theme does not give one (the system
@@ -56,6 +71,50 @@ pub fn derived_accent_end(start: Color32) -> Color32 {
 /// Id used to store the glossy-button style on the egui context.
 fn gloss_id() -> egui::Id {
     egui::Id::unique("media_tracker_gloss")
+}
+
+/// Id used to override the width of the soft edges (tests turn them off).
+fn feather_id() -> egui::Id {
+    egui::Id::unique("media_tracker_feather")
+}
+
+/// How wide the soft fringe around meshes is: one pixel. See `aa.rs`.
+pub fn feather(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(feather_id()))
+        .unwrap_or_else(|| 1.0 / ctx.pixels_per_point())
+}
+
+/// Sets the width of the soft edges, `0.0` for hard ones, which tests that look
+/// at the exact shape of the meshes want.
+#[cfg(test)]
+pub fn set_feather(ctx: &egui::Context, width: f32) {
+    ctx.data_mut(|d| d.insert_temp(feather_id(), width));
+}
+
+/// Id used to store the dropdown fill on the egui context.
+fn dropdown_id() -> egui::Id {
+    egui::Id::unique("media_tracker_dropdown")
+}
+
+/// Runs `add_contents` (a dropdown) with the theme's dropdown color, when the
+/// theme has one. Without it dropdowns look like the buttons.
+pub fn dropdown<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let fill = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<Color32>>(dropdown_id()))
+        .flatten();
+    ui.scope(|ui| {
+        if let Some(fill) = fill {
+            set_button_fill(&mut ui.style_mut().visuals, fill);
+        }
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// Id used to store the corner radius on the egui context.
+fn radius_id() -> egui::Id {
+    egui::Id::unique("media_tracker_radius")
 }
 
 /// Id used to store the accent gradient end color on the egui context.
@@ -74,6 +133,8 @@ pub fn apply(ctx: &egui::Context, theme: Option<Theme>) {
             ctx.data_mut(|d| {
                 d.insert_temp(accent_end_id(), None::<Color32>);
                 d.insert_temp(gloss_id(), None::<(GlossStyle, f32)>);
+                d.insert_temp(radius_id(), f32::from(DEFAULT_BORDER_RADIUS));
+                d.insert_temp(dropdown_id(), None::<Color32>);
             });
         }
         Some(theme) => apply_look(ctx, &theme, theme.gloss.map(|style| (style, 1.0))),
@@ -95,7 +156,17 @@ fn apply_look(ctx: &egui::Context, theme: &Theme, gloss: Option<(GlossStyle, f32
     ctx.data_mut(|d| {
         d.insert_temp(accent_end_id(), Some(end));
         d.insert_temp(gloss_id(), gloss);
+        d.insert_temp(radius_id(), f32::from(theme.border_radius()));
+        d.insert_temp(dropdown_id(), theme.dropdown.map(color));
     });
+}
+
+/// The corner radius of the navigation buttons, the add button and the entry
+/// cards, in points. It follows the active theme (and moves smoothly while a
+/// theme changes into another).
+pub fn radius(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(radius_id()))
+        .unwrap_or(f32::from(DEFAULT_BORDER_RADIUS))
 }
 
 /// The glossy-button style of the active theme and how strong it currently is
@@ -136,6 +207,10 @@ pub fn system_look(ctx: &egui::Context) -> Theme {
         accent: rgb(accent),
         accent_end: rgb(derived_accent_end(accent)),
         gloss: None,
+        card: None,
+        radius: None,
+        button: None,
+        dropdown: None,
     }
 }
 
@@ -151,11 +226,10 @@ fn ease(t: f64) -> f32 {
 /// be blended (dark or light base) switch halfway.
 pub fn blend(a: &Theme, b: &Theme, t: f32) -> Theme {
     let mix = |x: [u8; 3], y: [u8; 3]| {
-        let channel = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
         [
-            channel(x[0], y[0]),
-            channel(x[1], y[1]),
-            channel(x[2], y[2]),
+            lerp(x[0], y[0], t),
+            lerp(x[1], y[1], t),
+            lerp(x[2], y[2], t),
         ]
     };
     let later = t >= 0.5;
@@ -167,7 +241,86 @@ pub fn blend(a: &Theme, b: &Theme, t: f32) -> Theme {
         accent: mix(a.accent, b.accent),
         accent_end: mix(a.accent_end, b.accent_end),
         gloss: if later { b.gloss } else { a.gloss },
+        card: blend_cards(a, b, t),
+        radius: blend_radius(a, b, t),
+        button: blend_fill(a.button, b.button, a.button_color(), b.button_color(), t),
+        dropdown: blend_fill(
+            a.dropdown,
+            b.dropdown,
+            a.dropdown_color(),
+            b.dropdown_color(),
+            t,
+        ),
     }
+}
+
+/// A button or dropdown fill between two themes. A theme without one has the
+/// base style's (`a_default`, `b_default`), so the fill fades from or to it;
+/// two themes without one stay that way.
+fn blend_fill(
+    a: Option<[u8; 3]>,
+    b: Option<[u8; 3]>,
+    a_default: [u8; 3],
+    b_default: [u8; 3],
+    t: f32,
+) -> Option<[u8; 3]> {
+    if a.is_none() && b.is_none() {
+        return None;
+    }
+    let (x, y) = (a.unwrap_or(a_default), b.unwrap_or(b_default));
+    Some([
+        lerp(x[0], y[0], t),
+        lerp(x[1], y[1], t),
+        lerp(x[2], y[2], t),
+    ])
+}
+
+/// The corner radius between two themes. Two themes with the default radius
+/// stay that way.
+fn blend_radius(a: &Theme, b: &Theme, t: f32) -> Option<u8> {
+    if a.radius.is_none() && b.radius.is_none() {
+        return None;
+    }
+    Some(lerp(a.border_radius(), b.border_radius(), t))
+}
+
+fn lerp(x: u8, y: u8, t: f32) -> u8 {
+    (x as f32 + (y as f32 - x as f32) * t).round() as u8
+}
+
+/// The cards between two themes: colors and opacity blend, the direction and
+/// the blur (which cannot be blended) switch halfway. Two themes that both use
+/// the panel color for their cards stay that way, so the cards follow the panel.
+fn blend_cards(a: &Theme, b: &Theme, t: f32) -> Option<CardStyle> {
+    if a.card.is_none() && b.card.is_none() {
+        return None;
+    }
+    let (x, y) = (a.card_style(), b.card_style());
+    let mix = |x: [u8; 3], y: [u8; 3]| {
+        [
+            lerp(x[0], y[0], t),
+            lerp(x[1], y[1], t),
+            lerp(x[2], y[2], t),
+        ]
+    };
+    let later = t >= 0.5;
+    Some(CardStyle {
+        color: mix(x.color, y.color),
+        color_end: mix(x.color_end, y.color_end),
+        direction: if later { y.direction } else { x.direction },
+        opacity: lerp(x.opacity, y.opacity, t),
+        blur: if later { y.blur } else { x.blur },
+        // Without an own radius a card follows the theme's, which blends itself.
+        radius: if x.radius.is_none() && y.radius.is_none() {
+            None
+        } else {
+            Some(lerp(
+                x.radius.unwrap_or(a.border_radius()),
+                y.radius.unwrap_or(b.border_radius()),
+                t,
+            ))
+        },
+    })
 }
 
 /// The gloss between two themes: it fades in, fades out, or (between two
@@ -262,6 +415,10 @@ mod tests {
             accent: [10, 200, 30],
             accent_end: [30, 100, 200],
             gloss: None,
+            card: None,
+            radius: None,
+            button: None,
+            dropdown: None,
         };
         let visuals = visuals_for(&theme);
         assert!(!visuals.dark_mode);
@@ -284,6 +441,10 @@ mod tests {
             accent: [137, 180, 250],
             accent_end: [200, 140, 255],
             gloss: Some(GlossStyle::Glass),
+            card: None,
+            radius: None,
+            button: None,
+            dropdown: None,
         }
     }
 
@@ -328,6 +489,123 @@ mod tests {
             );
         }
     }
+
+    fn glass_card(color: [u8; 3], end: [u8; 3], opacity: u8, blur: u8) -> CardStyle {
+        CardStyle {
+            color,
+            color_end: end,
+            direction: crate::models::GradientDirection::Vertical,
+            opacity,
+            blur,
+            radius: None,
+        }
+    }
+
+    #[test]
+    fn cards_blend_colors_and_opacity_and_switch_the_blur_halfway() {
+        let a = Theme {
+            card: Some(glass_card([0, 0, 0], [100, 100, 100], 255, 0)),
+            ..Theme::dark()
+        };
+        let b = Theme {
+            card: Some(glass_card([200, 100, 0], [200, 200, 200], 100, 20)),
+            ..Theme::dark()
+        };
+        assert_eq!(blend(&a, &b, 0.0).card, a.card);
+        assert_eq!(blend(&a, &b, 1.0).card, b.card);
+
+        let quarter = blend(&a, &b, 0.25).card.unwrap();
+        assert_eq!(quarter.color, [50, 25, 0]);
+        assert_eq!(quarter.color_end, [125, 125, 125]);
+        assert_eq!(quarter.opacity, 216, "255 -> 100, a quarter of the way");
+        assert_eq!(quarter.blur, 0, "the blur still has the old theme's value");
+        assert_eq!(blend(&a, &b, 0.75).card.unwrap().blur, 20);
+    }
+
+    #[test]
+    fn cards_without_a_style_follow_the_panel_while_blending() {
+        // Neither theme sets cards: they stay "the panel color".
+        let (a, b) = (Theme::dark(), Theme::light());
+        assert_eq!(blend(&a, &b, 0.5).card, None);
+        let middle = blend(&a, &b, 0.5);
+        assert_eq!(middle.card_style().color, middle.panel);
+
+        // One of them does: the other counts as a solid card in its panel color.
+        let glass = Theme {
+            card: Some(glass_card([0, 0, 0], [0, 0, 0], 100, 10)),
+            ..Theme::light()
+        };
+        let start = blend(&a, &glass, 0.0).card.unwrap();
+        assert_eq!(start, CardStyle::solid(a.panel));
+        let end = blend(&a, &glass, 1.0).card.unwrap();
+        assert_eq!(Some(end), glass.card);
+    }
+
+    #[test]
+    fn the_corner_radius_follows_the_theme() {
+        let ctx = egui::Context::default();
+        assert_eq!(radius(&ctx), 8.0, "the default before any theme");
+        apply(
+            &ctx,
+            Some(Theme {
+                radius: Some(20),
+                ..Theme::dark()
+            }),
+        );
+        assert_eq!(radius(&ctx), 20.0);
+        apply(&ctx, Some(Theme::dark()));
+        assert_eq!(
+            radius(&ctx),
+            8.0,
+            "a theme without a radius uses the default"
+        );
+        apply(
+            &ctx,
+            Some(Theme {
+                radius: Some(0),
+                ..Theme::dark()
+            }),
+        );
+        assert_eq!(radius(&ctx), 0.0, "square corners are allowed");
+        apply(&ctx, None);
+        assert_eq!(radius(&ctx), 8.0, "the system theme uses the default");
+    }
+
+    #[test]
+    fn the_corner_radius_blends_between_themes() {
+        let plain = Theme::dark();
+        let round = Theme {
+            radius: Some(28),
+            ..Theme::dark()
+        };
+        assert_eq!(blend(&plain, &plain, 0.5).radius, None);
+        assert_eq!(blend(&plain, &round, 0.0).radius, Some(8));
+        assert_eq!(blend(&plain, &round, 0.5).radius, Some(18));
+        assert_eq!(blend(&plain, &round, 1.0).radius, round.radius);
+        assert_eq!(blend(&round, &plain, 1.0).radius, Some(8));
+
+        // A card's own radius blends too; without one it follows the theme's.
+        let with_own = |own: Option<u8>, theme: Theme| Theme {
+            card: Some(CardStyle {
+                radius: own,
+                ..glass_card([0; 3], [0; 3], 255, 0)
+            }),
+            ..theme
+        };
+        let a = with_own(Some(4), plain);
+        let b = with_own(Some(24), round);
+        assert_eq!(blend(&a, &b, 0.5).card.unwrap().radius, Some(14));
+        let c = with_own(None, round);
+        assert_eq!(blend(&a, &c, 1.0).card.unwrap().radius, Some(28));
+        assert_eq!(
+            blend(&c, &c, 0.5).card.unwrap().radius,
+            None,
+            "still following the theme's radius, which blends by itself"
+        );
+        let d = with_own(None, plain);
+        assert_eq!(blend(&d, &d, 0.5).card.unwrap().radius, None);
+    }
+
     fn custom(panel: [u8; 3], gloss: Option<GlossStyle>) -> Theme {
         Theme {
             panel,
@@ -456,5 +734,117 @@ mod tests {
         transition.apply(&ctx, TRANSITION_SECONDS);
         assert_eq!(accent_end(&ctx), None, "the system theme has no end color");
         assert_eq!(gloss(&ctx), None);
+    }
+    fn with_fills(button: Option<[u8; 3]>, dropdown: Option<[u8; 3]>) -> Theme {
+        Theme {
+            button,
+            dropdown,
+            ..Theme::dark()
+        }
+    }
+
+    #[test]
+    fn the_default_fills_are_the_ones_egui_uses() {
+        // `button_color` stands in for egui's own fill when a theme has none,
+        // so fading from or to such a theme starts at the right color.
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+        assert_eq!(
+            Theme::dark().button_color(),
+            rgb(egui::Visuals::dark().widgets.inactive.weak_bg_fill)
+        );
+        assert_eq!(
+            Theme::light().button_color(),
+            rgb(egui::Visuals::light().widgets.inactive.weak_bg_fill)
+        );
+    }
+
+    #[test]
+    fn a_button_color_fills_buttons_and_lights_up_under_the_pointer() {
+        let visuals = visuals_for(&with_fills(Some([30, 90, 200]), None));
+        let w = &visuals.widgets;
+        assert_eq!(w.inactive.weak_bg_fill, Color32::from_rgb(30, 90, 200));
+        // Hovered and pressed are moved towards white (the color is dark), more
+        // for a press, and all three differ.
+        let brightness = |c: Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
+        assert!(brightness(w.hovered.weak_bg_fill) > brightness(w.inactive.weak_bg_fill));
+        assert!(brightness(w.active.weak_bg_fill) > brightness(w.hovered.weak_bg_fill));
+
+        // A light color goes the other way, towards black.
+        let light = visuals_for(&with_fills(Some([230, 240, 250]), None));
+        assert!(
+            brightness(light.widgets.hovered.weak_bg_fill)
+                < brightness(light.widgets.inactive.weak_bg_fill)
+        );
+    }
+
+    #[test]
+    fn without_a_button_color_egui_keeps_its_own_fills() {
+        let plain = visuals_for(&Theme::dark());
+        let egui = egui::Visuals::dark();
+        for (a, b) in [
+            (plain.widgets.inactive, egui.widgets.inactive),
+            (plain.widgets.hovered, egui.widgets.hovered),
+            (plain.widgets.active, egui.widgets.active),
+            (plain.widgets.open, egui.widgets.open),
+        ] {
+            assert_eq!(a.weak_bg_fill, b.weak_bg_fill);
+        }
+    }
+
+    #[test]
+    fn dropdowns_get_their_own_color_only_inside_the_scope() {
+        let ctx = egui::Context::default();
+        apply(
+            &ctx,
+            Some(with_fills(Some([200, 30, 30]), Some([30, 200, 30]))),
+        );
+        let mut seen = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            seen.push(ui.visuals().widgets.inactive.weak_bg_fill);
+            dropdown(ui, |ui| {
+                seen.push(ui.visuals().widgets.inactive.weak_bg_fill)
+            });
+            seen.push(ui.visuals().widgets.inactive.weak_bg_fill);
+        });
+        output.textures_delta.clear();
+        assert_eq!(seen[0], Color32::from_rgb(200, 30, 30), "buttons");
+        assert_eq!(seen[1], Color32::from_rgb(30, 200, 30), "dropdown");
+        assert_eq!(seen[2], Color32::from_rgb(200, 30, 30), "back to buttons");
+
+        // Without a dropdown color a dropdown looks like a button, and the
+        // system theme has neither.
+        for theme in [Some(with_fills(Some([200, 30, 30]), None)), None] {
+            apply(&ctx, theme);
+            let mut inside = None;
+            let mut outside = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                outside = Some(ui.visuals().widgets.inactive.weak_bg_fill);
+                dropdown(ui, |ui| {
+                    inside = Some(ui.visuals().widgets.inactive.weak_bg_fill)
+                });
+            });
+            output.textures_delta.clear();
+            assert_eq!(inside, outside);
+        }
+    }
+
+    #[test]
+    fn fills_blend_and_fade_from_and_to_the_default() {
+        let a = with_fills(Some([0, 0, 0]), Some([100, 100, 100]));
+        let b = with_fills(Some([200, 100, 50]), Some([0, 0, 0]));
+        let middle = blend(&a, &b, 0.5);
+        assert_eq!(middle.button, Some([100, 50, 25]));
+        assert_eq!(middle.dropdown, Some([50, 50, 50]));
+        assert_eq!(blend(&a, &b, 0.0).button, a.button);
+        assert_eq!(blend(&a, &b, 1.0).dropdown, b.dropdown);
+
+        // From a theme without fills: starts at egui's default, ends at the color.
+        let plain = Theme::dark();
+        let from_plain = blend(&plain, &b, 0.0);
+        assert_eq!(from_plain.button, Some(plain.button_color()));
+        assert_eq!(blend(&plain, &b, 1.0).button, b.button);
+        // Two themes without any stay without.
+        let neither = blend(&plain, &Theme::light(), 0.5);
+        assert_eq!((neither.button, neither.dropdown), (None, None));
     }
 }

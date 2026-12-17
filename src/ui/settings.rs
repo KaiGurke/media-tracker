@@ -8,6 +8,7 @@ use crate::i18n::{t, Text};
 use crate::models::{Language, Settings, ThemeChoice};
 use crate::themes::ThemeLibrary;
 use crate::ui::icons::{self, Icon};
+use crate::ui::theme;
 
 /// What happened on the Settings page this frame.
 #[derive(Default)]
@@ -68,13 +69,15 @@ pub fn show_settings(
     // Language
     section(ui, Icon::Languages, t(lang, Text::Language));
     let mut language = settings.language;
-    egui::ComboBox::from_id_salt("settings_language")
-        .selected_text(language.native_name())
-        .show_ui(ui, |ui| {
-            for option in Language::all() {
-                ui.selectable_value(&mut language, option, option.native_name());
-            }
-        });
+    theme::dropdown(ui, |ui| {
+        egui::ComboBox::from_id_salt("settings_language")
+            .selected_text(language.native_name())
+            .show_ui(ui, |ui| {
+                for option in Language::all() {
+                    ui.selectable_value(&mut language, option, option.native_name());
+                }
+            });
+    });
     if language != settings.language {
         settings.language = language;
         outcome.changed = true;
@@ -84,24 +87,26 @@ pub fn show_settings(
     section(ui, Icon::Palette, t(lang, Text::Theme));
     let mut choice = settings.theme.clone();
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("settings_theme")
-            .selected_text(choice_name(lang, &choice, themes))
-            .show_ui(ui, |ui| {
-                for built_in in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
-                    let name = choice_name(lang, &built_in, themes);
-                    ui.selectable_value(&mut choice, built_in, name);
-                }
-                if !themes.themes.is_empty() {
-                    ui.separator();
-                }
-                for entry in &themes.themes {
-                    ui.selectable_value(
-                        &mut choice,
-                        ThemeChoice::File(entry.id.clone()),
-                        &entry.name,
-                    );
-                }
-            });
+        theme::dropdown(ui, |ui| {
+            egui::ComboBox::from_id_salt("settings_theme")
+                .selected_text(choice_name(lang, &choice, themes))
+                .show_ui(ui, |ui| {
+                    for built_in in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
+                        let name = choice_name(lang, &built_in, themes);
+                        ui.selectable_value(&mut choice, built_in, name);
+                    }
+                    if !themes.themes.is_empty() {
+                        ui.separator();
+                    }
+                    for entry in &themes.themes {
+                        ui.selectable_value(
+                            &mut choice,
+                            ThemeChoice::File(entry.id.clone()),
+                            &entry.name,
+                        );
+                    }
+                });
+        });
 
         if ui
             .add(icons::button(

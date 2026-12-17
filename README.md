@@ -15,7 +15,7 @@ Written in Rust with [egui](https://github.com/emilk/egui) / [eframe](https://gi
 - **Volume and chapter tracking** for Manga, Books and Comics: define how many volumes there are and how many chapters each volume has, then update "Read up to: Volume X, Chapter Y" from the list, with the same total progress bar.
 - **Linked files:** attach a file (for example a video) to any entry and open it with your default app using the **Open** button. The file picker starts in the media folder you set in Settings.
 - **Three languages:** English, German (Deutsch) and Dutch (Nederlands), switchable at any time in Settings.
-- **Themes as JSON files:** follow the system theme, use Dark or Light, or pick a custom theme. Custom themes are small `.json` files in a themes folder (Midnight and Forest are included); **Settings → Theme** has a button that opens the folder. Themes can also set a background picture behind the pages (blurred and dimmed as you like, and a different one per page). Writing your own takes a few lines, see [THEMES.md](THEMES.md). Themes can also make the navigation buttons and the add button glossy, in three different looks (aqua, glass, streak). Switching themes fades smoothly (colors, gloss and pictures). `examples/themes/` has two examples: **xp** (a background picture) and **Frutiger Aero** (glossy buttons and a background).
+- **Themes as JSON files:** follow the system theme, use Dark or Light, or pick a custom theme. Custom themes are small `.json` files in a themes folder (Midnight and Forest are included); **Settings → Theme** has a button that opens the folder. Themes can also set a background picture behind the pages (blurred and dimmed as you like, and a different one per page). Writing your own takes a few lines, see [THEMES.md](THEMES.md). Themes can also make the navigation buttons and the add button glossy, in six different looks (aqua, glass, streak and the glass orbs orb, vista and visor, which have a dark rim and a light ring), `border_radius` sets how round the buttons and cards are, and `button_color` and `dropdown_color` color the buttons and dropdowns. Themes also style the entry cards: a color or gradient, an opacity, and a blur of the picture behind them (frosted glass). Switching themes fades smoothly (colors, gloss and pictures). `examples/themes/` has three examples: **Aero Orb** (orb gloss and round buttons), **xp** (a background picture and blue glass cards) and **Frutiger Aero** (glossy buttons, a background and white glass cards).
 - **Tags:** free-form tags (type a tag and press Enter or a comma). Duplicates are ignored regardless of case.
 - **NSFW flag** to mark entries.
 - **Notes** for anything else you want to remember.
@@ -140,7 +140,7 @@ cargo install --path .
 media-tracker/
 ├── Cargo.toml          # dependencies: eframe, serde, serde_json, dirs, rfd, open, ureq, lucide-icons, image
 ├── THEMES.md           # how to write a custom theme
-├── examples/themes/    # example themes: xp (background picture) and frutiger-aero (glossy buttons)
+├── examples/themes/    # example themes: xp (background picture, glass cards), frutiger-aero (glossy buttons, glass cards) and aero-orb (orb gloss, round buttons)
 ├── assets/themes/      # the theme files copied into a new themes folder (midnight.json, forest.json)
 └── src/
     ├── main.rs         # entry point: creates the 900x600 window and starts the app
@@ -155,7 +155,9 @@ media-tracker/
     │   ├── settings.rs # Settings, Language, Theme and ThemeChoice, media-folder path logic
     │   └── view.rs     # View enum: the pages in the sidebar
     └── ui/
-        ├── gloss.rs    # glossy button highlights (aqua, glass, streak)
+        ├── aa.rs       # soft (anti-aliased) edges for meshes: a one pixel fringe that fades out
+        ├── card.rs     # entry card backgrounds: color or gradient, opacity, blurred picture behind
+        ├── gloss.rs    # glossy button highlights (aqua, glass, streak, orb, vista, visor)
         ├── icons.rs    # Lucide icon font setup, icon helpers, category/status icon mapping
         ├── nav.rs      # left navigation panel: rounded gradient buttons, icons, per-category counts
         ├── settings.rs # the Settings page
@@ -171,6 +173,8 @@ media-tracker/
 - `i18n.rs` holds every UI text. Each text is one line in the `texts!` table with its English, German and Dutch version, so a missing translation is a compile error. Names of categories, statuses and views, and texts with numbers in them, are small functions in the same file.
 - `themes.rs` reads the custom themes: one `.json` file each in the `themes` folder, with readable error messages for broken files. The app reads the folder on startup, when the Settings page opens, when the window regains focus and on **Reload**.
 - `background.rs` loads a theme's background pictures (decode, shrink and blur on one worker thread, each file decoded once, the other pages' pictures fetched ahead of time), crossfades between them and draws them behind the pages only. They are laid out over the whole window and clipped to the page area, so they continue behind the navigation bar.
+- `ui/aa.rs` gives meshes smooth edges. egui softens its own filled shapes and lines but not meshes, so the gradient buttons, the gloss and the card backgrounds add a fringe one pixel wide that fades to nothing.
+- `ui/card.rs` draws the background of every entry card as meshes behind its text: an exact linear gradient with an opacity and, for see-through cards, the page picture blurred a bit more (`Background::blurred_more`, loaded by the same cache as the page picture) with the page's dimming.
 - `ui/theme.rs` converts the active `Theme` into egui `Visuals` and applies it. It runs on startup and whenever the theme changes.
 - Linked files: `Settings::resolve_file` turns the stored path into a real one (relative paths live in the media folder); the **Open** button calls `open::that_detached` on it. File and folder pickers come from the `rfd` crate.
 
@@ -193,7 +197,7 @@ cargo build --release     # optimized build
 - the add/edit dialog logic (ratings only for completed entries, seasons only for TV/Anime, volumes and chapters only for Manga/Books/Comics, progress kept when editing, linked files) and tag parsing;
 - settings logic: the theme choice and converting the theme of older settings files, resolving and storing file paths relative to the media folder;
 - translations (every text exists in every language) and a smoke test that renders every page and the dialog in all three languages;
-- theme files (format, mistakes, the themes folder and reloading), theme application, the Dark/Light accent matching the system theme, sidebar counts and the modal-dialog backdrop layering.
+- theme files (format, mistakes, the themes folder and reloading), entry card backgrounds (gradients, opacity, the blurred picture behind, blending between themes), theme application, the Dark/Light accent matching the system theme, sidebar counts and the modal-dialog backdrop layering.
 
 Tests that touch the disk use temporary directories, never your real save files, and no test launches an external program.
 

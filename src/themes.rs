@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::models::{GlossStyle, Theme, View};
+use crate::models::{CardStyle, GlossStyle, GradientDirection, Theme, View, MAX_BORDER_RADIUS};
 
 /// Name of the themes folder, next to the settings file.
 pub const FOLDER_NAME: &str = "themes";
@@ -159,6 +159,84 @@ impl BackgroundFile {
     }
 }
 
+/// The cards of the entry lists as written in a theme file. Every field is
+/// optional: a missing color is the panel color, a missing `gradient_end` makes
+/// the card a solid color, and so on.
+#[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CardsFile {
+    /// Card color, or the start of the gradient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<Hex>,
+    /// End of the gradient. Without it the card is a solid color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gradient_end: Option<Hex>,
+    /// `vertical` (default), `horizontal` or `diagonal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gradient_direction: Option<GradientDirection>,
+    /// 0 (see-through) to 1 (solid, the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opacity: Option<f32>,
+    /// 0 (default) to 50: blurs the background picture behind the card, on top
+    /// of the page's own blur.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blur: Option<f32>,
+    /// Corner radius of the cards, 0 to 50. Default: the theme's `border_radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    border_radius: Option<f32>,
+}
+
+impl CardsFile {
+    fn check(&self) -> Result<(), String> {
+        if let Some(opacity) = self.opacity {
+            if !(0.0..=1.0).contains(&opacity) {
+                return Err(format!(
+                    "cards: opacity must be a number from 0 to 1, not {opacity}"
+                ));
+            }
+        }
+        if let Some(blur) = self.blur {
+            if !(0.0..=MAX_BLUR).contains(&blur) {
+                return Err(format!(
+                    "cards: blur must be a number from 0 to {MAX_BLUR}, not {blur}"
+                ));
+            }
+        }
+        if let Some(radius) = self.border_radius {
+            if !(0.0..=MAX_BORDER_RADIUS as f32).contains(&radius) {
+                return Err(format!(
+                    "cards: border_radius must be a number from 0 to {MAX_BORDER_RADIUS}, not {radius}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The card style, with the panel color for a missing color.
+    fn style(&self, panel: [u8; 3]) -> CardStyle {
+        let color = self.color.map_or(panel, |hex| hex.0);
+        CardStyle {
+            color,
+            color_end: self.gradient_end.map_or(color, |hex| hex.0),
+            direction: self.gradient_direction.unwrap_or_default(),
+            opacity: (self.opacity.unwrap_or(1.0) * 255.0).round() as u8,
+            blur: self.blur.unwrap_or(0.0).round() as u8,
+            radius: self.border_radius.map(|radius| radius.round() as u8),
+        }
+    }
+
+    fn from_style(style: &CardStyle) -> Self {
+        Self {
+            color: Some(Hex(style.color)),
+            gradient_end: (style.color_end != style.color).then_some(Hex(style.color_end)),
+            gradient_direction: (style.color_end != style.color).then_some(style.direction),
+            opacity: Some(style.opacity as f32 / 255.0),
+            blur: Some(style.blur as f32),
+            border_radius: style.radius.map(f32::from),
+        }
+    }
+}
+
 /// The background image to show behind one page.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Background {
@@ -170,6 +248,17 @@ pub struct Background {
     pub dim: f32,
     /// When the image file was last changed, so an edited image is loaded again.
     pub stamp: Option<SystemTime>,
+}
+
+impl Background {
+    /// The same picture blurred `extra` more (up to [`MAX_BLUR`]): what shows
+    /// through a card that blurs what is behind it.
+    pub fn blurred_more(&self, extra: u8) -> Background {
+        Background {
+            blur: (self.blur + extra as f32).min(MAX_BLUR),
+            ..self.clone()
+        }
+    }
 }
 
 /// All background settings of a theme: a default for every page and changes for
@@ -285,6 +374,20 @@ struct ThemeFile {
     /// Changes to the background of single pages, by page name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     page_backgrounds: BTreeMap<String, BackgroundFile>,
+    /// How the cards of the entry lists look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cards: Option<CardsFile>,
+    /// Corner radius of the navigation buttons, the add button and the cards,
+    /// 0 (square) to 50. Default: 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    border_radius: Option<f32>,
+    /// Fill of buttons (Open, Edit, Add, Cancel and so on). Default: the base
+    /// style's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    button_color: Option<Hex>,
+    /// Fill of dropdowns. Default: the same as the buttons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dropdown_color: Option<Hex>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -318,6 +421,16 @@ pub fn parse(id: &str, folder: &Path, text: &str) -> Result<ThemeEntry, String> 
         }
         background.check(&format!("page_backgrounds.{page}"))?;
     }
+    if let Some(cards) = &file.cards {
+        cards.check()?;
+    }
+    if let Some(radius) = file.border_radius {
+        if !(0.0..=MAX_BORDER_RADIUS as f32).contains(&radius) {
+            return Err(format!(
+                "border_radius must be a number from 0 to {MAX_BORDER_RADIUS}, not {radius}"
+            ));
+        }
+    }
     let name = file
         .name
         .as_deref()
@@ -338,6 +451,10 @@ pub fn parse(id: &str, folder: &Path, text: &str) -> Result<ThemeEntry, String> 
             gloss: file
                 .glossy
                 .then_some(file.gloss_style.unwrap_or(GlossStyle::Aqua)),
+            card: file.cards.as_ref().map(|cards| cards.style(file.panel.0)),
+            radius: file.border_radius.map(|radius| radius.round() as u8),
+            button: file.button_color.map(|color| color.0),
+            dropdown: file.dropdown_color.map(|color| color.0),
         },
         backgrounds: Backgrounds::new(folder, base, file.page_backgrounds),
     })
@@ -359,6 +476,10 @@ pub fn to_json(name: &str, theme: &Theme) -> String {
         gloss_style: theme.gloss,
         background: None,
         page_backgrounds: BTreeMap::new(),
+        cards: theme.card.as_ref().map(CardsFile::from_style),
+        border_radius: theme.radius.map(f32::from),
+        button_color: theme.button.map(Hex),
+        dropdown_color: theme.dropdown.map(Hex),
     };
     serde_json::to_string_pretty(&file).expect("a theme always serializes")
 }
@@ -626,10 +747,198 @@ mod tests {
             accent: [10, 11, 12],
             accent_end: [13, 14, 15],
             gloss: Some(GlossStyle::Streak),
+            card: Some(CardStyle {
+                color: [20, 30, 40],
+                color_end: [50, 60, 70],
+                direction: GradientDirection::Diagonal,
+                opacity: 140,
+                blur: 12,
+                radius: Some(10),
+            }),
+            radius: Some(14),
+            button: Some([90, 80, 70]),
+            dropdown: Some([60, 50, 40]),
         };
         let entry = parse("round", Path::new("."), &to_json("Round trip", &theme)).unwrap();
         assert_eq!(entry.name, "Round trip");
         assert_eq!(entry.theme, theme);
+
+        // A theme without cards stays without.
+        let plain = Theme {
+            card: None,
+            radius: None,
+            ..theme
+        };
+        let entry = parse("plain", Path::new("."), &to_json("Plain", &plain)).unwrap();
+        assert_eq!(entry.theme.card, None);
+        assert_eq!(entry.theme.radius, None);
+    }
+
+    fn widgets(extra: &str) -> Result<Theme, String> {
+        let text = format!(
+            r##"{{ "panel": "#102030", "page": "#000000", "text": "#FFFFFF", "accent": "#336699"{extra} }}"##
+        );
+        parse("w", Path::new("."), &text).map(|entry| entry.theme)
+    }
+
+    #[test]
+    fn button_and_dropdown_colors_are_optional_hex_colors() {
+        let plain = widgets("").unwrap();
+        assert_eq!((plain.button, plain.dropdown), (None, None));
+        assert_eq!(plain.dropdown_color(), plain.button_color());
+
+        let both =
+            widgets(r##", "button_color": "#336699", "dropdown_color": "#112233""##).unwrap();
+        assert_eq!(both.button, Some([0x33, 0x66, 0x99]));
+        assert_eq!(both.dropdown, Some([0x11, 0x22, 0x33]));
+
+        // Dropdowns follow the buttons when they have no color of their own.
+        let follows = widgets(r##", "button_color": "#336699""##).unwrap();
+        assert_eq!(follows.dropdown, None);
+        assert_eq!(follows.dropdown_color(), [0x33, 0x66, 0x99]);
+
+        let error = widgets(r##", "button_color": "blue""##).unwrap_err();
+        assert!(error.contains("not a color"), "{error}");
+        let error = widgets(r##", "dropdown_colour": "#112233""##).unwrap_err();
+        assert!(
+            error.contains("dropdown_colour"),
+            "a misspelling is reported: {error}"
+        );
+    }
+
+    fn cards(extra: &str) -> Result<Option<CardStyle>, String> {
+        let text = format!(
+            r##"{{ "panel": "#102030", "page": "#000000", "text": "#FFFFFF", "accent": "#336699"{extra} }}"##
+        );
+        parse("c", Path::new("."), &text).map(|entry| entry.theme.card)
+    }
+
+    #[test]
+    fn themes_without_cards_get_a_solid_card_in_the_panel_color() {
+        let entry = parse(
+            "c",
+            Path::new("."),
+            r##"{ "panel": "#102030", "page": "#000", "text": "#FFF", "accent": "#369" }"##,
+        )
+        .unwrap();
+        assert_eq!(entry.theme.card, None);
+        assert_eq!(
+            entry.theme.card_style(),
+            CardStyle::solid([0x10, 0x20, 0x30])
+        );
+        assert!(!entry.theme.card_style().is_see_through());
+    }
+
+    #[test]
+    fn cards_take_a_color_opacity_blur_and_gradient() {
+        // Only what is named changes; the rest is a solid panel-colored card.
+        assert_eq!(
+            cards(r#", "cards": {}"#),
+            Ok(Some(CardStyle::solid([0x10, 0x20, 0x30])))
+        );
+        assert_eq!(
+            cards(r##", "cards": { "color": "#FF0000" }"##),
+            Ok(Some(CardStyle::solid([255, 0, 0])))
+        );
+
+        let style = cards(
+            r##", "cards": { "color": "#112233", "gradient_end": "#445566",
+                             "gradient_direction": "horizontal", "opacity": 0.5, "blur": 8 }"##,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(style.color, [0x11, 0x22, 0x33]);
+        assert_eq!(style.color_end, [0x44, 0x55, 0x66]);
+        assert_eq!(style.direction, GradientDirection::Horizontal);
+        assert_eq!(style.opacity, 128);
+        assert_eq!(style.blur, 8);
+        assert!(style.is_see_through());
+        assert_eq!(style.radius, None, "the theme's radius unless set here");
+        let style = cards(r#", "cards": { "border_radius": 12 }"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(style.radius, Some(12));
+
+        // A gradient without a direction runs from top to bottom.
+        let style = cards(r##", "cards": { "gradient_end": "#FFFFFF" }"##)
+            .unwrap()
+            .unwrap();
+        assert_eq!(style.direction, GradientDirection::Vertical);
+        assert_eq!(style.color, [0x10, 0x20, 0x30], "starts at the panel color");
+    }
+
+    #[test]
+    fn mistakes_in_the_cards_are_explained() {
+        let error = cards(r#", "cards": { "opacity": 1.5 }"#).unwrap_err();
+        assert!(
+            error.contains("cards: opacity") && error.contains("1.5"),
+            "{error}"
+        );
+        let error = cards(r#", "cards": { "opacity": -0.1 }"#).unwrap_err();
+        assert!(error.contains("opacity"), "{error}");
+        let error = cards(r#", "cards": { "border_radius": 60 }"#).unwrap_err();
+        assert!(
+            error.contains("cards: border_radius") && error.contains("50"),
+            "{error}"
+        );
+        let error = cards(r#", "cards": { "blur": 51 }"#).unwrap_err();
+        assert!(
+            error.contains("cards: blur") && error.contains("50"),
+            "{error}"
+        );
+        let error = cards(r#", "cards": { "gradient_direction": "sideways" }"#).unwrap_err();
+        assert!(
+            error.contains("sideways") && error.contains("vertical"),
+            "the valid directions are listed: {error}"
+        );
+        let error = cards(r##", "cards": { "colour": "#FFFFFF" }"##).unwrap_err();
+        assert!(
+            error.contains("colour"),
+            "a misspelled field is reported: {error}"
+        );
+        let error = cards(r##", "cards": { "color": "red" }"##).unwrap_err();
+        assert!(error.contains("not a color"), "{error}");
+    }
+
+    fn radius(extra: &str) -> Result<u8, String> {
+        let text = format!(
+            r##"{{ "panel": "#102030", "page": "#000000", "text": "#FFFFFF", "accent": "#336699"{extra} }}"##
+        );
+        parse("r", Path::new("."), &text).map(|entry| entry.theme.border_radius())
+    }
+
+    #[test]
+    fn the_border_radius_is_optional_and_limited() {
+        assert_eq!(radius(""), Ok(crate::models::DEFAULT_BORDER_RADIUS));
+        assert_eq!(radius(r#", "border_radius": 0"#), Ok(0));
+        assert_eq!(radius(r#", "border_radius": 14"#), Ok(14));
+        assert_eq!(radius(r#", "border_radius": 12.6"#), Ok(13));
+        assert_eq!(radius(r#", "border_radius": 50"#), Ok(50));
+
+        let error = radius(r#", "border_radius": 51"#).unwrap_err();
+        assert!(
+            error.contains("border_radius") && error.contains("50"),
+            "{error}"
+        );
+        let error = radius(r#", "border_radius": -1"#).unwrap_err();
+        assert!(error.contains("border_radius"), "{error}");
+        let error = radius(r#", "border_radius": "round""#).unwrap_err();
+        assert!(error.contains("invalid type"), "{error}");
+    }
+
+    #[test]
+    fn a_background_can_be_blurred_more_for_cards() {
+        let background = Background {
+            image: PathBuf::from("a.jpg"),
+            blur: 3.0,
+            dim: 0.5,
+            stamp: None,
+        };
+        let frosted = background.blurred_more(10);
+        assert_eq!(frosted.blur, 13.0);
+        assert_eq!(frosted.image, background.image);
+        assert_eq!(frosted.dim, 0.5, "the dimming stays the same");
+        assert_eq!(background.blurred_more(50).blur, MAX_BLUR, "capped");
     }
 
     #[test]
@@ -640,6 +949,10 @@ mod tests {
                 parse(id, Path::new("."), text).unwrap_or_else(|e| panic!("{file_name}: {e}"));
             assert!(entry.theme.dark);
             assert_ne!(entry.theme.accent, entry.theme.accent_end);
+            // Opaque gradient cards: nothing to blur, so nothing extra to load.
+            let card = entry.theme.card.expect("shipped themes style their cards");
+            assert_ne!(card.color, card.color_end);
+            assert!(!card.is_see_through());
         }
     }
 
@@ -900,6 +1213,10 @@ mod tests {
         assert_eq!(settings.image, normal.image);
         assert!(settings.blur > normal.blur && settings.dim > normal.dim);
         assert!(xp.theme.dark);
+        // Blue glass cards: a gradient you can see through, with a blurred picture.
+        let card = xp.theme.card.expect("xp has frosted cards");
+        assert!(card.is_see_through() && card.blur > 0);
+        assert_ne!(card.color, card.color_end);
     }
     #[test]
     fn glossy_buttons_are_a_toggle_with_three_styles() {
@@ -920,6 +1237,9 @@ mod tests {
             ("aqua", GlossStyle::Aqua),
             ("glass", GlossStyle::Glass),
             ("streak", GlossStyle::Streak),
+            ("orb", GlossStyle::Orb),
+            ("vista", GlossStyle::Vista),
+            ("visor", GlossStyle::Visor),
         ] {
             let text = format!(r#", "glossy": true, "gloss_style": "{name}""#);
             assert_eq!(gloss(&text), Ok(Some(style)), "{name}");
@@ -927,11 +1247,35 @@ mod tests {
         // Mistakes are explained, with the valid styles listed.
         let error = gloss(r#", "glossy": true, "gloss_style": "shiny""#).unwrap_err();
         assert!(
-            error.contains("shiny") && error.contains("streak"),
+            error.contains("shiny")
+                && ["streak", "orb", "vista", "visor"]
+                    .iter()
+                    .all(|style| error.contains(style)),
             "{error}"
         );
         let error = gloss(r#", "glossy": "yes""#).unwrap_err();
         assert!(error.contains("invalid type"), "{error}");
+    }
+
+    #[test]
+    fn the_aero_orb_example_uses_the_orb_gloss_and_round_buttons() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/themes");
+        let library = ThemeLibrary::load(&dir);
+        assert!(library.problems.is_empty(), "{:?}", library.problems);
+        let orb = library.get("aero-orb").expect("aero-orb.json");
+        assert_eq!(orb.theme.gloss, Some(GlossStyle::Orb));
+        assert_eq!(
+            orb.theme.border_radius(),
+            50,
+            "pills and a round add button"
+        );
+        let card = orb.theme.card.expect("cards");
+        assert_eq!(
+            card.radius,
+            Some(10),
+            "the cards keep their own, small radius"
+        );
+        assert!(orb.theme.dark);
     }
 
     #[test]
@@ -948,6 +1292,8 @@ mod tests {
         assert_eq!(theme.name, "Frutiger Aero");
         assert_eq!(theme.theme.gloss, Some(GlossStyle::Aqua));
         assert!(!theme.theme.dark, "a light theme");
+        let card = theme.theme.card.expect("frutiger-aero has frosted cards");
+        assert!(card.is_see_through() && card.blur > 0);
         assert!(theme
             .backgrounds
             .for_page("movies")

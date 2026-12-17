@@ -1,12 +1,14 @@
 {
   "name": "XP",
-  "description": "Luna blue panels, a green accent and a green hill behind the pages. Example of theme backgrounds.",
+  "description": "Luna blue panels, a green accent and a green hill behind the pages. Example of theme backgrounds and frosted cards.",
   "base": "dark",
   "panel": "#1F4FB5",
   "page": "#0F2F6B",
   "text": "#FFFFFF",
   "accent": "#5DBB3A",
   "accent_end": "#2F7D1E",
+  "button_color": "#3A78E0",
+  "dropdown_color": "#2457C2",
   "background": {
     "image": "xp-bliss.jpg",
     "blur": 3,
@@ -14,5 +16,12 @@
   },
   "page_backgrounds": {
     "settings": { "blur": 12, "dim": 0.65 }
+  },
+  "cards": {
+    "color": "#2A63D8",
+    "gradient_end": "#1B46A8",
+    "gradient_direction": "vertical",
+    "opacity": 0.55,
+    "blur": 10
   }
 }

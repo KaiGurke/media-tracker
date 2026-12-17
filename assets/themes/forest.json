@@ -6,5 +6,10 @@
   "page": "#121A15",
   "text": "#D0E0D2",
   "accent": "#78C882",
-  "accent_end": "#50B4C8"
+  "accent_end": "#50B4C8",
+  "cards": {
+    "color": "#243329",
+    "gradient_end": "#1C2620",
+    "gradient_direction": "vertical"
+  }
 }
